@@ -353,6 +353,17 @@ sudo apt install ./src-tauri/target/release/bundle/deb/*.deb
 
 ---
 
+## 🎨 外置角色包（`.ybpack`）
+
+桌面版支持离线导入符合 v1 矢量格式的双人外置角色包（`.ybpack`），可在设置页随时导入、切换成员、切回一二/布布或卸载，不影响原有内置动画与配置：
+
+- **用户导入与作者制作教程**：[外置角色包用户与作者指南](docs/character-pack-guide.md)
+- **v1 数据格式与错误码规范**：[外置角色包格式规范](docs/character-pack-format.md)
+- **可复制样包目录**：[examples/character-packs/sprouts-starter/](examples/character-packs/sprouts-starter/)
+- **离线校验与打包命令**：`node scripts/ybpack.mjs validate <目录或.ybpack>` / `node scripts/ybpack.mjs pack <目录> -o <输出.ybpack>`
+
+---
+
 ## 📄 开源协议
 
 本项目基于 [MIT License](./LICENSE) 开源。

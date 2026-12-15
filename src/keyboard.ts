@@ -1,4 +1,6 @@
 import { fillRoundRect } from './drawUtils';
+import { resolveDeviceTheme, type DeviceThemeInput } from './characters/deviceTheme';
+import type { DeviceThemePreset } from './characters/types';
 
 type KeyColor = 'base' | 'primary' | 'secondary' | 'accent';
 export type Hand = 'left' | 'right';
@@ -49,14 +51,14 @@ interface BuiltLayout {
 const secondaryHighlight = { released: '#b7dfdf', pressed: '#87cacb' };
 
 const palettes = {
-  一二: {
+  warm: {
     ink: '#58342c', frame: '#edc584', deck: '#f7e7da', side: '#e7d7ca',
     base: { released: '#fffdf6', pressed: '#e0d1c4' },
     primary: { released: '#efb1c0', pressed: '#de93a6' },
     secondary: secondaryHighlight,
     accent: { released: '#f2cc9a', pressed: '#e5b57f' },
   },
-  布布: {
+  cool: {
     ink: '#343434', frame: '#929292', deck: '#cccccc', side: '#ababab',
     base: { released: '#eeeeee', pressed: '#cccccc' },
     primary: { released: '#feca8c', pressed: '#e3ad70' },
@@ -64,6 +66,12 @@ const palettes = {
     accent: { released: '#fff0ae', pressed: '#eacb79' },
   },
 };
+
+export type KeyboardTheme = DeviceThemeInput;
+
+function keyboardThemeKey(theme: KeyboardTheme): DeviceThemePreset {
+  return resolveDeviceTheme(theme).keyboard;
+}
 
 const punctuationCodes: Record<string, string> = {
   '`': 'Backquote', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight',
@@ -545,7 +553,7 @@ function drawKeycap(
 }
 
 export function createKeycapProjection(
-  key: KeyPlacement, character: keyof typeof palettes, devicesFacePet: boolean,
+  key: KeyPlacement, theme: KeyboardTheme, devicesFacePet: boolean,
   layout: KeyboardLayout = defaultKeyboardLayout,
 ) {
   const { projection } = layoutFor(layout);
@@ -558,7 +566,7 @@ export function createKeycapProjection(
   canvas.width = Math.ceil(width * resolution);
   canvas.height = Math.ceil(height * resolution);
   const ctx = canvas.getContext('2d')!;
-  const palette = palettes[character];
+  const palette = palettes[keyboardThemeKey(theme)];
   ctx.scale(resolution, resolution);
   ctx.translate(margin - projection.c * depth, margin);
   ctx.transform(projection.a, projection.b, projection.c, projection.d, 0, 0);
@@ -711,7 +719,7 @@ interface KeyboardLayer {
   packedWidth: number;
   packedHeight: number;
   bitmap: HTMLCanvasElement;
-  character: keyof typeof palettes;
+  theme: DeviceThemePreset;
   layout: KeyboardLayout;
   devicesFacePet: boolean;
   scaleX: number;
@@ -837,10 +845,11 @@ function excludeKeys(ctx: CanvasRenderingContext2D, layer: KeyboardLayer): void 
 // Never leave the key cutouts active on vector art. WebKit can change the
 // antialiasing of a distant outline even when it misses every cutout.
 export function beginKeyboard(
-  ctx: CanvasRenderingContext2D, depths: ReadonlyMap<KeyPlacement, number>, character: keyof typeof palettes,
+  ctx: CanvasRenderingContext2D, depths: ReadonlyMap<KeyPlacement, number>, theme: KeyboardTheme,
   devicesFacePet: boolean, layout: KeyboardLayout, backgroundBottom: (x: number) => number,
 ): KeyboardLayer | undefined {
-  const layer = getKeyboardLayer(ctx, depths, character, devicesFacePet, layout, true);
+  const resolvedTheme = keyboardThemeKey(theme);
+  const layer = getKeyboardLayer(ctx, depths, resolvedTheme, devicesFacePet, layout, true);
   if (!layer) return;
   updateKeys(layer, depths);
   if (!layer.dirty.length || layer.scratchContent === 'compact') return layer;
@@ -855,7 +864,7 @@ export function beginKeyboard(
     }
   }
   const { scratch, bitmap, originX, originY } = layer;
-  drawKeys(ctx, depths, character, devicesFacePet, layout, layer.marked, layer.opaque);
+  drawKeys(ctx, depths, resolvedTheme, devicesFacePet, layout, layer.marked, layer.opaque);
   ctx.save();
   ctx.resetTransform();
   // A single patch or a packed row only samples painted pixels. Only the
@@ -943,7 +952,7 @@ function compositeKeys(ctx: CanvasRenderingContext2D, layer: KeyboardLayer, dept
     scratch.resetTransform();
     if (!layer.opaque) scratch.clearRect(0, originY, layer.width, bitmap.height);
     scratch.scale(layer.scaleX, layer.scaleY);
-    drawKeys(scratch, depths, layer.character, layer.devicesFacePet, layer.layout, layer.marked, layer.opaque);
+    drawKeys(scratch, depths, layer.theme, layer.devicesFacePet, layer.layout, layer.marked, layer.opaque);
     layer.scratchContent = 'patches';
   }
   if (layer.opaque) {
@@ -970,7 +979,7 @@ function compositeKeys(ctx: CanvasRenderingContext2D, layer: KeyboardLayer, dept
 }
 
 function getKeyboardLayer(
-  ctx: CanvasRenderingContext2D, depths: ReadonlyMap<KeyPlacement, number>, character: keyof typeof palettes,
+  ctx: CanvasRenderingContext2D, depths: ReadonlyMap<KeyPlacement, number>, theme: DeviceThemePreset,
   devicesFacePet: boolean, layout: KeyboardLayout, cleanFrame: boolean,
 ): KeyboardLayer | undefined {
   if (ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over') return;
@@ -979,7 +988,7 @@ function getKeyboardLayer(
   if (transform.a <= 0 || transform.d <= 0 || transform.b || transform.c ||
       transform.e || transform.f || !width || !height) return;
   let cached = keyboardLayer;
-  if (!cached || cached.character !== character || cached.layout !== layout ||
+  if (!cached || cached.theme !== theme || cached.layout !== layout ||
       cached.devicesFacePet !== devicesFacePet || cached.scaleX !== transform.a || cached.scaleY !== transform.d ||
       cached.width !== width || cached.height !== height) {
     releaseKeyboardLayer();
@@ -1002,7 +1011,7 @@ function getKeyboardLayer(
     const source = cleanFrame ? ctx : scratch;
     if (!cleanFrame) scratch.setTransform(transform);
     source.save();
-    drawKeys(source, new Map(), character, devicesFacePet, layout);
+    drawKeys(source, new Map(), theme, devicesFacePet, layout);
     layer.drawImage(source.canvas, -originX, -originY);
     matrix.e -= originX;
     matrix.f -= originY;
@@ -1013,7 +1022,7 @@ function getKeyboardLayer(
     }
     source.restore();
     cached = {
-      bitmap, character, layout, devicesFacePet, scaleX: transform.a, scaleY: transform.d,
+      bitmap, theme, layout, devicesFacePet, scaleX: transform.a, scaleY: transform.d,
       scratch, width, height, originX, originY, bounds, starts, neighbours,
       marked: new Uint8Array(bounds.length), dirty: [], opaque: false, scratchContent: null,
       region: { left: 0, top: 0, right: 0, bottom: 0 }, packedWidth: 0, packedHeight: 0,
@@ -1025,12 +1034,13 @@ function getKeyboardLayer(
 }
 
 export function drawKeyboard(
-  ctx: CanvasRenderingContext2D, pressDepths: ReadonlyMap<KeyPlacement, number>, character: keyof typeof palettes,
+  ctx: CanvasRenderingContext2D, pressDepths: ReadonlyMap<KeyPlacement, number>, theme: KeyboardTheme,
   devicesFacePet: boolean, layout: KeyboardLayout = defaultKeyboardLayout,
 ): void {
-  const cached = getKeyboardLayer(ctx, pressDepths, character, devicesFacePet, layout, false);
+  const resolvedTheme = keyboardThemeKey(theme);
+  const cached = getKeyboardLayer(ctx, pressDepths, resolvedTheme, devicesFacePet, layout, false);
   if (!cached) {
-    drawKeys(ctx, pressDepths, character, devicesFacePet, layout);
+    drawKeys(ctx, pressDepths, resolvedTheme, devicesFacePet, layout);
     return;
   }
   updateKeys(cached, pressDepths);
@@ -1041,11 +1051,11 @@ export function drawKeyboard(
 }
 
 function drawKeys(
-  ctx: CanvasRenderingContext2D, pressDepths: ReadonlyMap<KeyPlacement, number>, character: keyof typeof palettes,
+  ctx: CanvasRenderingContext2D, pressDepths: ReadonlyMap<KeyPlacement, number>, theme: KeyboardTheme,
   devicesFacePet: boolean, layout: KeyboardLayout, parts?: Uint8Array, interior = false,
 ): void {
   const { deckWidth, deckHeight, projection, positions } = layoutFor(layout);
-  const palette = palettes[character];
+  const palette = palettes[keyboardThemeKey(theme)];
   ctx.save();
   ctx.transform(projection.a, projection.b, projection.c, projection.d, projection.e, projection.f);
   ctx.lineJoin = 'round';

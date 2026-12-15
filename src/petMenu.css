@@ -14,6 +14,7 @@
   font: 14px/1.25 system-ui, "Microsoft YaHei", sans-serif;
   color: var(--menu-text);
 }
+:root[data-theme="cool"],
 :root[data-character="布布"] {
   --menu-text: #46271b;
   --menu-border: #b07c5e;

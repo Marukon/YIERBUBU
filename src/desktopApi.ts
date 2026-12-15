@@ -1,4 +1,6 @@
 import type { Character } from './bearScene';
+import type { CharacterRef, PackSummary } from './characters/types';
+import type { VectorPackData } from './characters/vector/schema';
 import type { KeyboardLayout } from './keyboard';
 
 interface PetWindow {
@@ -47,9 +49,49 @@ export interface PassThroughCursor {
   y: number;
 }
 
+export type CharacterSelection = CharacterRef;
+
+export interface CharacterSelectionSnapshot {
+  requestSeq?: number;
+  selection: CharacterSelection;
+  version: number;
+}
+
+export interface CharacterActivationRequest {
+  selection: CharacterSelection;
+  requestSeq: number;
+}
+
+export interface CharacterActivationResponse {
+  status: 'requested' | 'deferred';
+  selection: CharacterSelection;
+  requestSeq: number;
+}
+
+export interface PackValidationIssue {
+  code: string;
+  field: string;
+  message: string;
+}
+
+export interface PackError {
+  code: string;
+  field: string;
+  message: string;
+  issues?: PackValidationIssue[];
+}
+
+export interface ValidatedPackPayload extends VectorPackData {
+  summary: PackSummary;
+  license?: string;
+}
+
 export interface PetSettings {
   appVersion: string;
   preferences: PetPreferences;
+  characterSelection?: CharacterSelection;
+  selectionVersion?: number;
+  selectionFallbackReason?: string;
   inputEnabled: boolean;
   autostart: boolean;
   autostartGameMode?: boolean;

@@ -22,6 +22,13 @@ use tauri::menu::SubmenuBuilder;
 #[cfg(not(windows))]
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::character_packs::{
+    picker,
+    store::CharacterPackStore,
+    validator::{is_valid_member_id, is_valid_pack_id},
+    CharacterSelection, MenuActionSummary, PackError, PackSummary, ValidatedPackPayload,
+    BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER, BUILTIN_PACK_ID,
+};
 #[cfg(target_os = "macos")]
 use crate::pet_input::macos::{self, InputStatus};
 
@@ -49,6 +56,24 @@ impl Character {
         match self {
             Self::一二 => Self::布布,
             Self::布布 => Self::一二,
+        }
+    }
+
+    fn to_selection(self) -> CharacterSelection {
+        match self {
+            Self::一二 => CharacterSelection::builtin_yier(),
+            Self::布布 => CharacterSelection::builtin_bubu(),
+        }
+    }
+
+    fn from_selection(selection: &CharacterSelection) -> Option<Self> {
+        if selection.pack_id != BUILTIN_PACK_ID {
+            return None;
+        }
+        match selection.member_id.as_str() {
+            BUILTIN_MEMBER_YIER => Some(Self::一二),
+            BUILTIN_MEMBER_BUBU => Some(Self::布布),
+            _ => None,
         }
     }
 }
@@ -156,10 +181,61 @@ struct Position {
     scale: Option<f64>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum RawSelectionField {
+    #[default]
+    Absent,
+    Valid(CharacterSelection),
+    Malformed,
+}
+
+impl RawSelectionField {
+    fn as_selection(&self) -> Option<&CharacterSelection> {
+        match self {
+            Self::Valid(sel) => Some(sel),
+            Self::Absent | Self::Malformed => None,
+        }
+    }
+
+    fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+}
+
+impl Serialize for RawSelectionField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Valid(sel) => sel.serialize(serializer),
+            Self::Absent | Self::Malformed => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RawSelectionField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        if raw.is_null() {
+            return Ok(Self::Absent);
+        }
+        match serde_json::from_value::<CharacterSelection>(raw) {
+            Ok(sel) if is_valid_pack_id(&sel.pack_id) && is_valid_member_id(&sel.member_id) => {
+                Ok(Self::Valid(sel))
+            }
+            _ => Ok(Self::Malformed),
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct SavedSettings {
     preferences: Preferences,
+    #[serde(
+        default,
+        rename = "characterSelection",
+        skip_serializing_if = "RawSelectionField::is_absent"
+    )]
+    character_selection: RawSelectionField,
     position: Option<Position>,
     click_through: bool,
     ignored_update_version: Option<String>,
@@ -167,6 +243,99 @@ struct SavedSettings {
     macos_input_paused: bool,
     #[cfg(target_os = "macos")]
     macos_over_fullscreen: bool,
+}
+
+struct SelectionResolution {
+    fallback_reason: Option<String>,
+    repaired: bool,
+}
+
+fn effective_saved_selection(saved: &SavedSettings) -> CharacterSelection {
+    saved
+        .character_selection
+        .as_selection()
+        .cloned()
+        .unwrap_or_else(|| saved.preferences.character.to_selection())
+}
+
+fn resolve_saved_selection(
+    saved: &mut SavedSettings,
+    store: &CharacterPackStore,
+) -> SelectionResolution {
+    let fallback = saved.preferences.character.to_selection();
+    match &saved.character_selection {
+        RawSelectionField::Absent => SelectionResolution {
+            fallback_reason: None,
+            repaired: false,
+        },
+        RawSelectionField::Malformed => {
+            saved.character_selection = RawSelectionField::Valid(fallback);
+            SelectionResolution {
+                fallback_reason: Some("保存的角色选择格式异常，已恢复为内置角色".into()),
+                repaired: true,
+            }
+        }
+        RawSelectionField::Valid(sel) => {
+            if let Some(legacy) = Character::from_selection(sel) {
+                saved.preferences.character = legacy;
+                return SelectionResolution {
+                    fallback_reason: None,
+                    repaired: false,
+                };
+            }
+            if sel.is_builtin() {
+                let bad_member = sel.member_id.clone();
+                saved.character_selection = RawSelectionField::Valid(fallback);
+                return SelectionResolution {
+                    fallback_reason: Some(format!(
+                        "内置角色成员 \"{bad_member}\" 无效，已恢复为默认内置角色"
+                    )),
+                    repaired: true,
+                };
+            }
+            match store.load_pack_data(&sel.pack_id) {
+                Ok(payload) => {
+                    let member_exists = payload
+                        .summary
+                        .members
+                        .iter()
+                        .any(|m| m.id == sel.member_id);
+                    if member_exists {
+                        SelectionResolution {
+                            fallback_reason: None,
+                            repaired: false,
+                        }
+                    } else {
+                        let bad_member = sel.member_id.clone();
+                        let bad_pack = sel.pack_id.clone();
+                        saved.character_selection = RawSelectionField::Valid(fallback);
+                        SelectionResolution {
+                            fallback_reason: Some(format!(
+                                "角色包 \"{bad_pack}\" 中未找到成员 \"{bad_member}\"，已恢复为内置角色"
+                            )),
+                            repaired: true,
+                        }
+                    }
+                }
+                Err(err) => {
+                    let bad_pack = sel.pack_id.clone();
+                    saved.character_selection = RawSelectionField::Valid(fallback);
+                    let reason = if err.code == "ERR_PACK_NOT_FOUND" {
+                        format!("角色包 \"{bad_pack}\" 已被移除，已恢复为内置角色")
+                    } else {
+                        format!(
+                            "角色包 \"{bad_pack}\" 损坏或不兼容（{}），已恢复为内置角色",
+                            err.code
+                        )
+                    };
+                    SelectionResolution {
+                        fallback_reason: Some(reason),
+                        repaired: true,
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct SettingsFile {
@@ -249,6 +418,12 @@ impl PetMenuAnchor {
 
 pub struct Desktop {
     file: Mutex<SettingsFile>,
+    pack_store: CharacterPackStore,
+    selection_version: AtomicU64,
+    request_seq: AtomicU64,
+    pending_selection: Mutex<Option<CharacterActivationRequest>>,
+    selection_fallback_reason: Mutex<Option<String>>,
+    exit_notify: std::sync::Arc<tokio::sync::Notify>,
     base_size: LogicalSize<f64>,
     settings_window: Mutex<()>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -274,7 +449,7 @@ pub struct Desktop {
     #[cfg(any(windows, target_os = "macos"))]
     pet_menu_focused: AtomicBool,
     #[cfg(target_os = "linux")]
-    context_menu: OnceLock<ContextMenu>,
+    context_menu: Mutex<Option<ContextMenu>>,
     #[cfg(windows)]
     always_on_top: AtomicBool,
     #[cfg(windows)]
@@ -380,6 +555,10 @@ pub struct AutostartState {
 pub struct PetSettings {
     app_version: String,
     preferences: Preferences,
+    character_selection: CharacterSelection,
+    selection_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection_fallback_reason: Option<String>,
     input_enabled: bool,
     autostart: bool,
     #[cfg(windows)]
@@ -413,9 +592,18 @@ pub fn get_pet_settings(app: AppHandle, desktop: State<'_, Desktop>) -> PetSetti
     };
     #[cfg(target_os = "macos")]
     let over_fullscreen = desktop.file.lock().unwrap().saved.macos_over_fullscreen;
+    let (preferences, character_selection, selection_version) = {
+        let file = desktop.file.lock().unwrap();
+        let sel = effective_saved_selection(&file.saved);
+        (file.saved.preferences, sel, desktop.selection_version.load(Ordering::Relaxed))
+    };
+    let selection_fallback_reason = desktop.selection_fallback_reason.lock().unwrap().clone();
     PetSettings {
         app_version: app.package_info().version.to_string(),
-        preferences: desktop.file.lock().unwrap().saved.preferences,
+        preferences,
+        character_selection,
+        selection_version,
+        selection_fallback_reason,
         input_enabled: desktop.input_enabled(),
         #[cfg(windows)]
         autostart: autostart_state.enabled,
@@ -534,6 +722,11 @@ pub fn set_pet_preference(
 ) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
     match change {
+        PreferenceChange::Character(value) => {
+            return dispatch_character_activation(&app, &desktop, value.to_selection())
+                .map(|_| ())
+                .map_err(|err| err.message);
+        }
         PreferenceChange::Scale(scale) => {
             if !SCALE_RANGE.contains(&scale) {
                 return Err("不支持这个尺寸".into());
@@ -569,7 +762,7 @@ pub fn set_pet_preference(
     }
     let mut file = desktop.file.lock().unwrap();
     match change {
-        PreferenceChange::Character(value) => file.saved.preferences.character = value,
+        PreferenceChange::Character(_) => unreachable!(),
         PreferenceChange::Scale(value) => file.saved.preferences.scale = value,
         PreferenceChange::Opacity(value) => {
             if !OPACITY_RANGE.contains(&value) {
@@ -621,21 +814,9 @@ pub fn set_pet_preference(
         file.save()
     };
     drop(file);
-    #[cfg(target_os = "linux")]
-    if let PreferenceChange::Character(value) = change {
-        if let Some(context_menu) = desktop.context_menu.get() {
-            let _ = context_menu
-                .switch_character
-                .set_text(switch_character_label(value));
-            let _ = context_menu
-                .exclusive_interact
-                .set_text(exclusive_interact_label(value));
-        }
-    }
     if matches!(
         change,
-        PreferenceChange::Character(_)
-            | PreferenceChange::Opacity(_)
+        PreferenceChange::Opacity(_)
             | PreferenceChange::KeyProjection(_)
             | PreferenceChange::DevicesFacePet(_)
             | PreferenceChange::KeyboardLayout(_)
@@ -644,6 +825,416 @@ pub fn set_pet_preference(
             .map_err(|error| error.to_string())?;
     }
     saved.map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterSelectionSnapshot {
+    pub request_seq: u64,
+    pub selection: CharacterSelection,
+    pub version: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterActivationRequest {
+    pub selection: CharacterSelection,
+    pub request_seq: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterActivationResponse {
+    pub status: &'static str,
+    pub selection: CharacterSelection,
+    pub request_seq: u64,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveMenuMetadata {
+    selection: CharacterSelection,
+    selection_version: u64,
+    is_builtin: bool,
+    theme: &'static str,
+    partner_selection: CharacterSelection,
+    switch_label: String,
+    menu_actions: Vec<MenuActionSummary>,
+}
+
+fn current_active_selection(desktop: &Desktop) -> CharacterSelection {
+    let file = desktop.file.lock().unwrap();
+    effective_saved_selection(&file.saved)
+}
+
+fn exit_animation_timeout_ms(
+    selection: &CharacterSelection,
+    store: &CharacterPackStore,
+) -> Option<u64> {
+    if selection.is_builtin() {
+        return Some(2850);
+    }
+    if !selection_has_exit_animation(selection, store) {
+        return None;
+    }
+    let loaded = store.load_pack_data(&selection.pack_id).ok()?;
+    let members = loaded.manifest.get("members")?.as_array()?;
+    let member = members
+        .iter()
+        .find(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(selection.member_id.as_str()))?;
+    let actions = member.get("actions")?.as_array()?;
+    let exit_action = actions.iter().find(|a| {
+        a.get("triggers")
+            .and_then(serde_json::Value::as_array)
+            .map(|ts| ts.iter().any(|t| t.get("type").and_then(serde_json::Value::as_str) == Some("exit")))
+            .unwrap_or(false)
+    })?;
+    let behavior = exit_action.get("behavior")?;
+    let mut dur_ms = behavior
+        .get("durationMs")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    if let Some(tracks) = behavior.get("tracks").and_then(serde_json::Value::as_array) {
+        for tr in tracks {
+            if let Some(kfs) = tr.get("keyframes").and_then(serde_json::Value::as_array) {
+                if let Some(last_t) = kfs.last().and_then(|k| k.as_array()).and_then(|p| p.first()).and_then(serde_json::Value::as_f64) {
+                    if last_t > dur_ms {
+                        dur_ms = last_t;
+                    }
+                }
+            }
+        }
+    } else if let Some(kfs) = behavior.get("keyframes").and_then(serde_json::Value::as_array) {
+        if let Some(last_t) = kfs.last().and_then(|k| k.as_array()).and_then(|p| p.first()).and_then(serde_json::Value::as_f64) {
+            if last_t > dur_ms {
+                dur_ms = last_t;
+            }
+        }
+    }
+    let total = if dur_ms > 0.0 {
+        (dur_ms.ceil() as u64).saturating_add(150).clamp(300, 10_150)
+    } else {
+        2850
+    };
+    Some(total)
+}
+
+fn selection_has_exit_animation(
+    selection: &CharacterSelection,
+    store: &CharacterPackStore,
+) -> bool {
+    if selection.is_builtin() {
+        return true;
+    }
+    store
+        .list_summaries()
+        .ok()
+        .and_then(|packs| packs.into_iter().find(|p| p.id == selection.pack_id))
+        .and_then(|pack| {
+            pack.members
+                .into_iter()
+                .find(|m| m.id == selection.member_id)
+        })
+        .map(|m| m.supported_triggers.iter().any(|t| t == "exit"))
+        .unwrap_or(false)
+}
+
+fn resolve_active_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
+    let selection = current_active_selection(desktop);
+    let selection_version = desktop.selection_version.load(Ordering::Relaxed);
+    if let Some(legacy) = Character::from_selection(&selection) {
+        let partner = legacy.other();
+        let exclusive = match legacy {
+            Character::一二 => MenuActionSummary {
+                id: "makeup".into(),
+                label: "补妆".into(),
+            },
+            Character::布布 => MenuActionSummary {
+                id: "nosePick".into(),
+                label: "抠鼻屎".into(),
+            },
+        };
+        return ActiveMenuMetadata {
+            selection,
+            selection_version,
+            is_builtin: true,
+            theme: if legacy == Character::布布 { "cool" } else { "warm" },
+            partner_selection: partner.to_selection(),
+            switch_label: match partner {
+                Character::一二 => "让一二交班".into(),
+                Character::布布 => "让布布交班".into(),
+            },
+            menu_actions: vec![
+                MenuActionSummary { id: "noodle".into(), label: "吃泡面".into() },
+                MenuActionSummary { id: "drumstick".into(), label: "吃鸡腿".into() },
+                MenuActionSummary { id: "tea".into(), label: "喝热茶".into() },
+                MenuActionSummary { id: "boba".into(), label: "喝珍珠奶茶".into() },
+                MenuActionSummary { id: "cheekRub".into(), label: "揉脸".into() },
+                MenuActionSummary { id: "stretch".into(), label: "伸懒腰".into() },
+                MenuActionSummary { id: "whistle".into(), label: "吹口哨".into() },
+                exclusive,
+            ],
+        };
+    }
+
+    if let Ok(packs) = desktop.pack_store.list_summaries() {
+        if let Some(pack) = packs.into_iter().find(|p| p.id == selection.pack_id) {
+            let [first, second] = pack.members;
+            let (active, partner, idx) = if first.id == selection.member_id {
+                (first, second, 0)
+            } else {
+                (second, first, 1)
+            };
+            return ActiveMenuMetadata {
+                selection: CharacterSelection {
+                    pack_id: pack.id.clone(),
+                    member_id: active.id,
+                },
+                selection_version,
+                is_builtin: false,
+                theme: if idx == 1 { "cool" } else { "warm" },
+                partner_selection: CharacterSelection {
+                    pack_id: pack.id,
+                    member_id: partner.id,
+                },
+                switch_label: format!("让{}交班", partner.name),
+                menu_actions: active.menu_actions,
+            };
+        }
+    }
+
+    // Fallback metadata if external pack disappeared mid-session
+    ActiveMenuMetadata {
+        selection: CharacterSelection::builtin_yier(),
+        selection_version,
+        is_builtin: true,
+        theme: "warm",
+        partner_selection: CharacterSelection::builtin_bubu(),
+        switch_label: "让布布交班".into(),
+        menu_actions: Vec::new(),
+    }
+}
+
+fn dispatch_character_activation(
+    app: &AppHandle,
+    desktop: &Desktop,
+    selection: CharacterSelection,
+) -> Result<CharacterActivationResponse, PackError> {
+    validate_selection_target(&desktop.pack_store, &selection)?;
+    // Serialize issuance with the final stale check and settings write.
+    let guard = desktop.file.lock().unwrap();
+    let mut pending = desktop.pending_selection.lock().unwrap();
+    let request_seq = desktop.request_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let payload = CharacterActivationRequest {
+        selection: selection.clone(),
+        request_seq,
+    };
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let is_visible = desktop.visible.load(Ordering::Relaxed);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let is_visible = true;
+
+    if !is_visible {
+        *pending = Some(payload);
+        return Ok(CharacterActivationResponse {
+            status: "deferred",
+            selection,
+            request_seq,
+        });
+    }
+
+    *pending = None;
+    drop(pending);
+    drop(guard);
+    if let Some(main_window) = app.get_webview_window("main") {
+        let _ = main_window.emit("pet-activate-selection", payload);
+    }
+    Ok(CharacterActivationResponse {
+        status: "requested",
+        selection,
+        request_seq,
+    })
+}
+
+#[tauri::command]
+pub fn request_character_selection(
+    app: AppHandle,
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+    selection: CharacterSelection,
+) -> Result<CharacterActivationResponse, PackError> {
+    require_window_label(&window, &["settings", "main", "pet-menu"])?;
+    dispatch_character_activation(&app, &desktop, selection)
+}
+
+#[tauri::command]
+pub fn confirm_pet_exit(
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+) -> Result<(), PackError> {
+    require_window_label(&window, &["main"])?;
+    desktop.exit_notify.notify_waiters();
+    Ok(())
+}
+
+fn require_window_label(window: &WebviewWindow, allowed: &[&str]) -> Result<(), PackError> {
+    if allowed.contains(&window.label()) {
+        Ok(())
+    } else {
+        Err(PackError::single(
+            "ERR_UNAUTHORIZED_WINDOW",
+            "window",
+            format!("Window \"{}\" is not permitted to invoke this command", window.label()),
+        ))
+    }
+}
+
+fn validate_selection_target(
+    store: &CharacterPackStore,
+    selection: &CharacterSelection,
+) -> Result<(), PackError> {
+    if !is_valid_pack_id(&selection.pack_id) {
+        return Err(PackError::single(
+            "ERR_INVALID_PACK_ID",
+            "packId",
+            "Invalid packId",
+        ));
+    }
+    if !is_valid_member_id(&selection.member_id) {
+        return Err(PackError::single(
+            "ERR_INVALID_MEMBER_ID",
+            "memberId",
+            "Invalid memberId",
+        ));
+    }
+    if selection.is_builtin() {
+        if Character::from_selection(selection).is_some() {
+            return Ok(());
+        }
+        return Err(PackError::single(
+            "ERR_MEMBER_NOT_FOUND",
+            "memberId",
+            format!("Unknown builtin member \"{}\"", selection.member_id),
+        ));
+    }
+    let payload = store.load_pack_data(&selection.pack_id)?;
+    if payload
+        .summary
+        .members
+        .iter()
+        .any(|m| m.id == selection.member_id)
+    {
+        Ok(())
+    } else {
+        Err(PackError::single(
+            "ERR_MEMBER_NOT_FOUND",
+            "memberId",
+            format!(
+                "Member \"{}\" does not exist in pack \"{}\"",
+                selection.member_id, selection.pack_id
+            ),
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn pick_character_pack_file(window: WebviewWindow) -> Result<Option<String>, PackError> {
+    require_window_label(&window, &["settings"])?;
+    async_runtime::spawn_blocking(picker::pick_ybpack_file)
+        .await
+        .map_err(|err| PackError::single("ERR_PICKER_FAILED", "dialog", err.to_string()))?
+        .map(|opt| opt.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(|msg| PackError::single("ERR_PICKER_FAILED", "dialog", msg))
+}
+
+#[tauri::command]
+pub fn list_character_packs(
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+) -> Result<Vec<PackSummary>, PackError> {
+    require_window_label(&window, &["settings", "main", "pet-menu"])?;
+    desktop.pack_store.list_summaries()
+}
+
+#[tauri::command]
+pub fn install_character_pack(
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+    path: String,
+) -> Result<PackSummary, PackError> {
+    require_window_label(&window, &["settings"])?;
+    desktop
+        .pack_store
+        .install_from_archive(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn uninstall_character_pack(
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+    pack_id: String,
+) -> Result<(), PackError> {
+    require_window_label(&window, &["settings"])?;
+    let active = current_active_selection(&desktop);
+    desktop.pack_store.uninstall_pack(&pack_id, &active)?;
+    let mut pending = desktop.pending_selection.lock().unwrap();
+    if pending.as_ref().is_some_and(|req| req.selection.pack_id == pack_id) {
+        *pending = None;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_character_pack(
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+    pack_id: String,
+) -> Result<ValidatedPackPayload, PackError> {
+    require_window_label(&window, &["main"])?;
+    desktop.pack_store.load_pack_data(&pack_id)
+}
+
+#[tauri::command]
+pub fn set_character_selection(
+    app: AppHandle,
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+    selection: CharacterSelection,
+    request_seq: u64,
+) -> Result<CharacterSelectionSnapshot, PackError> {
+    require_window_label(&window, &["main"])?;
+    validate_selection_target(&desktop.pack_store, &selection)?;
+
+    let mut file = desktop.file.lock().unwrap();
+    if request_seq == 0 || request_seq != desktop.request_seq.load(Ordering::Relaxed) {
+        return Err(PackError::single("ERR_STALE_REQUEST", "requestSeq", "Selection superseded"));
+    }
+    let prev_legacy = file.saved.preferences.character;
+    let prev_selection = file.saved.character_selection.clone();
+
+    if let Some(legacy) = Character::from_selection(&selection) {
+        file.saved.preferences.character = legacy;
+    }
+    file.saved.character_selection = RawSelectionField::Valid(selection.clone());
+    if let Some(task) = file.pending_save.take() {
+        task.abort();
+    }
+    if let Err(err) = file.save() {
+        file.saved.preferences.character = prev_legacy;
+        file.saved.character_selection = prev_selection;
+        return Err(PackError::single(
+            "ERR_SETTINGS_SAVE_FAILED",
+            "desktop.json",
+            err.to_string(),
+        ));
+    }
+    let version = desktop.selection_version.fetch_add(1, Ordering::Relaxed) + 1;
+    drop(file);
+    *desktop.selection_fallback_reason.lock().unwrap() = None;
+    #[cfg(target_os = "linux")]
+    let _ = rebuild_linux_context_menu(&app, &desktop);
+    let snapshot = CharacterSelectionSnapshot { selection, version, request_seq };
+    let _ = app.emit("pet-character-selection", snapshot.clone());
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -814,7 +1405,14 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .find(|window| window.label == "main")
         .expect("desktop pet window is configured")
         .clone();
-    let file = SettingsFile::load(app.path().app_config_dir()?.join("desktop.json"));
+    let mut file = SettingsFile::load(app.path().app_config_dir()?.join("desktop.json"));
+    let pack_store = CharacterPackStore::new(app.path().app_data_dir()?.join("character-packs"));
+    let resolution = resolve_saved_selection(&mut file.saved, &pack_store);
+    if resolution.repaired {
+        if let Err(err) = file.save() {
+            eprintln!("failed to save repaired character selection: {err}");
+        }
+    }
     let initial = file.saved.preferences;
     let position = file.saved.position;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -825,6 +1423,12 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let macos_over_fullscreen = file.saved.macos_over_fullscreen;
     app.manage(Desktop {
         file: Mutex::new(file),
+        pack_store,
+        selection_version: AtomicU64::new(1),
+        request_seq: AtomicU64::new(0),
+        pending_selection: Mutex::new(None),
+        selection_fallback_reason: Mutex::new(resolution.fallback_reason),
+        exit_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
         base_size: LogicalSize::new(config.width, config.height),
         settings_window: Mutex::new(()),
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -850,7 +1454,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(any(windows, target_os = "macos"))]
         pet_menu_focused: AtomicBool::new(false),
         #[cfg(target_os = "linux")]
-        context_menu: OnceLock::new(),
+        context_menu: Mutex::new(None),
         #[cfg(windows)]
         always_on_top: AtomicBool::new(initial.always_on_top),
         #[cfg(windows)]
@@ -1263,9 +1867,72 @@ struct TrayItems {
 #[cfg(target_os = "linux")]
 struct ContextMenu {
     menu: tauri::menu::Menu<tauri::Wry>,
-    switch_character: MenuItem<tauri::Wry>,
-    exclusive_interact: MenuItem<tauri::Wry>,
     pause: MenuItem<tauri::Wry>,
+}
+
+#[cfg(target_os = "linux")]
+fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Result<()> {
+    let meta = resolve_active_menu_metadata(desktop);
+    let paused = desktop.paused.load(Ordering::Relaxed);
+    let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
+    let switch_character = item("switch-character", &meta.switch_label)?;
+    let pause = item(
+        "pause-input",
+        if paused {
+            "恢复键鼠响应"
+        } else {
+            "暂停键鼠响应"
+        },
+    )?;
+
+    let mut builder = MenuBuilder::new(app)
+        .text("settings", "设置…")
+        .separator()
+        .items(&[&switch_character]);
+
+    if meta.is_builtin {
+        let character = Character::from_selection(&meta.selection).unwrap_or_default();
+        let exclusive_interact = item("interact-exclusive", exclusive_interact_label(character))?;
+        let eat_menu = SubmenuBuilder::new(app, "吃点啥")
+            .text("interact-noodle", "吃泡面")
+            .text("interact-drumstick", "吃鸡腿")
+            .build()?;
+        let drink_menu = SubmenuBuilder::new(app, "喝点啥")
+            .text("interact-tea", "喝热茶")
+            .text("interact-boba", "喝珍珠奶茶")
+            .build()?;
+        let do_menu = SubmenuBuilder::new(app, "做点啥")
+            .text("interact-cheek-rub", "揉脸")
+            .text("interact-stretch", "伸懒腰")
+            .text("interact-whistle", "吹口哨")
+            .items(&[&exclusive_interact])
+            .build()?;
+        let interact_menu = SubmenuBuilder::new(app, "互动")
+            .items(&[&eat_menu, &drink_menu, &do_menu])
+            .build()?;
+        builder = builder.items(&[&interact_menu]);
+    } else if !meta.menu_actions.is_empty() {
+        let mut sub = SubmenuBuilder::new(app, "互动");
+        for action in &meta.menu_actions {
+            let item_id = format!("act:{}:{}", meta.selection_version, action.id);
+            sub = sub.text(item_id, &action.label);
+        }
+        let interact_menu = sub.build()?;
+        builder = builder.items(&[&interact_menu]);
+    }
+
+    let context_menu = builder
+        .text("visibility", "隐藏桌宠")
+        .items(&[&pause])
+        .text("click-through", "开启鼠标穿透")
+        .separator()
+        .text("quit", "退出")
+        .build()?;
+    *desktop.context_menu.lock().unwrap() = Some(ContextMenu {
+        menu: context_menu,
+        pause,
+    });
+    Ok(())
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -1294,45 +1961,18 @@ fn setup_tray(app: &App, tray: &TrayIcon) -> tauri::Result<()> {
 #[cfg(target_os = "linux")]
 fn setup_context_menu(app: &App) -> tauri::Result<()> {
     let desktop = app.state::<Desktop>();
-    let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
-    let character = desktop.file.lock().unwrap().saved.preferences.character;
-    let switch_character = item("switch-character", switch_character_label(character))?;
-    let exclusive_interact = item("interact-exclusive", exclusive_interact_label(character))?;
-    let eat_menu = SubmenuBuilder::new(app, "吃点啥")
-        .text("interact-noodle", "吃泡面")
-        .text("interact-drumstick", "吃鸡腿")
-        .build()?;
-    let drink_menu = SubmenuBuilder::new(app, "喝点啥")
-        .text("interact-tea", "喝热茶")
-        .text("interact-boba", "喝珍珠奶茶")
-        .build()?;
-    let do_menu = SubmenuBuilder::new(app, "做点啥")
-        .text("interact-cheek-rub", "揉脸")
-        .text("interact-stretch", "伸懒腰")
-        .text("interact-whistle", "吹口哨")
-        .items(&[&exclusive_interact])
-        .build()?;
-    let interact_menu = SubmenuBuilder::new(app, "互动")
-        .items(&[&eat_menu, &drink_menu, &do_menu])
-        .build()?;
-    let pause = item("pause-input", "暂停键鼠响应")?;
-    let context_menu = MenuBuilder::new(app)
-        .text("settings", "设置…")
-        .separator()
-        .items(&[&switch_character, &interact_menu])
-        .text("visibility", "隐藏桌宠")
-        .items(&[&pause])
-        .text("click-through", "开启鼠标穿透")
-        .separator()
-        .text("quit", "退出")
-        .build()?;
-    let _ = desktop.context_menu.set(ContextMenu {
-        menu: context_menu,
-        switch_character,
-        exclusive_interact,
-        pause,
-    });
-    Ok(())
+    rebuild_linux_context_menu(app.handle(), &desktop)
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn parse_dynamic_menu_action_id(id: &str) -> Option<(u64, String)> {
+    let rest = id.strip_prefix("act:")?;
+    let (ver_str, action_id) = rest.split_once(':')?;
+    let version = ver_str.parse::<u64>().ok()?;
+    if action_id.is_empty() {
+        return None;
+    }
+    Some((version, action_id.to_string()))
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -1343,6 +1983,12 @@ fn menu_action_for_id(
     click_through: bool,
     character: Character,
 ) -> Option<MenuAction> {
+    if let Some((selection_version, action_id)) = parse_dynamic_menu_action_id(id) {
+        return Some(MenuAction::InteractAction {
+            action_id,
+            selection_version,
+        });
+    }
     Some(match id {
         "settings" => MenuAction::Settings,
         "switch-character" => MenuAction::SwitchCharacter,
@@ -1468,6 +2114,10 @@ fn set_visible(window: &WebviewWindow, desktop: &Desktop, visible: bool) -> taur
             }
         }
         let _ = window.emit("pet-visible", true);
+        let pending = desktop.pending_selection.lock().unwrap().take();
+        if let Some(request) = pending {
+            let _ = window.emit("pet-activate-selection", request);
+        }
     } else {
         #[cfg(windows)]
         windows_topmost::cancel_pending_recheck(desktop);
@@ -1522,12 +2172,18 @@ pub enum PetInteraction {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MenuAction {
     Settings,
     SwitchCharacter,
     Interact(PetInteraction),
+    InteractAction {
+        #[serde(rename = "actionId")]
+        action_id: String,
+        #[serde(rename = "selectionVersion")]
+        selection_version: u64,
+    },
     Hide,
     Show,
     Pause,
@@ -1539,16 +2195,39 @@ pub enum MenuAction {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PetInteractPayload {
+    action_id: String,
+    version: u64,
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String> {
     let desktop = app.state::<Desktop>();
     if matches!(action, MenuAction::Quit) {
         static EXITING: AtomicBool = AtomicBool::new(false);
         if !EXITING.swap(true, Ordering::Relaxed) {
+            desktop.request_seq.fetch_add(1, Ordering::Relaxed);
+            *desktop.pending_selection.lock().unwrap() = None;
             #[cfg(any(windows, target_os = "macos"))]
             {
                 let menu_app = app.clone();
                 async_runtime::spawn_blocking(move || destroy_pet_menu(&menu_app));
             }
+            let active_selection = current_active_selection(&desktop);
+            let Some(exit_timeout_ms) =
+                exit_animation_timeout_ms(&active_selection, &desktop.pack_store)
+            else {
+                if desktop.visible.load(Ordering::Relaxed) {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit("pet-exit", ());
+                    }
+                }
+                flush_settings(app);
+                app.exit(0);
+                return Ok(());
+            };
             if let Some(window) = app.get_webview_window("main") {
                 if !desktop.visible.load(Ordering::Relaxed) {
                     let _ = set_visible(&window, &desktop, true);
@@ -1558,23 +2237,20 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 let _ = window.emit("pet-exit", ());
             }
             let handle = app.clone();
+            let notify = desktop.exit_notify.clone();
             async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(2850)).await;
+                let _ = tokio::time::timeout(Duration::from_millis(exit_timeout_ms), notify.notified()).await;
+                flush_settings(&handle);
                 handle.exit(0);
             });
         }
         return Ok(());
     }
     if matches!(action, MenuAction::SwitchCharacter) {
-        let next = desktop
-            .file
-            .lock()
-            .unwrap()
-            .saved
-            .preferences
-            .character
-            .other();
-        return set_pet_preference(app.clone(), desktop, PreferenceChange::Character(next));
+        let meta = resolve_active_menu_metadata(&desktop);
+        dispatch_character_activation(app, &desktop, meta.partner_selection)
+            .map_err(|err| err.message)?;
+        return Ok(());
     }
     let window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
     let apply = || -> tauri::Result<()> {
@@ -1590,6 +2266,21 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             MenuAction::SwitchCharacter => unreachable!(),
             MenuAction::Interact(interaction) => {
                 window.emit("pet-interact", interaction)?;
+            }
+            MenuAction::InteractAction {
+                action_id,
+                selection_version,
+            } => {
+                let current_version = desktop.selection_version.load(Ordering::Relaxed);
+                if selection_version == current_version {
+                    window.emit(
+                        "pet-interact",
+                        PetInteractPayload {
+                            action_id,
+                            version: current_version,
+                        },
+                    )?;
+                }
             }
             MenuAction::Hide | MenuAction::Show => {
                 set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
@@ -1607,7 +2298,7 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                     items.pause.set_text(label)?;
                 }
                 #[cfg(target_os = "linux")]
-                if let Some(context_menu) = desktop.context_menu.get() {
+                if let Some(context_menu) = desktop.context_menu.lock().unwrap().as_ref() {
                     context_menu.pause.set_text(label)?;
                 }
             }
@@ -2092,6 +2783,12 @@ fn fit_menu_axis(anchor: f64, size: f64, start: f64, span: f64) -> f64 {
 pub struct PetMenuState {
     paused: bool,
     character: Character,
+    selection: CharacterSelection,
+    selection_version: u64,
+    is_builtin: bool,
+    theme: &'static str,
+    switch_label: String,
+    menu_actions: Vec<MenuActionSummary>,
     expand_left: bool,
     layout_seq: u64,
 }
@@ -2099,9 +2796,16 @@ pub struct PetMenuState {
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub fn pet_menu_state(desktop: State<'_, Desktop>) -> PetMenuState {
+    let meta = resolve_active_menu_metadata(&desktop);
     PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
         character: desktop.file.lock().unwrap().saved.preferences.character,
+        selection: meta.selection,
+        selection_version: meta.selection_version,
+        is_builtin: meta.is_builtin,
+        theme: meta.theme,
+        switch_label: meta.switch_label,
+        menu_actions: meta.menu_actions,
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
         layout_seq: desktop.pet_menu_layout_seq.load(Ordering::Relaxed),
     }
@@ -2149,7 +2853,9 @@ pub async fn open_pet_menu(
     let menu = window
         .state::<Desktop>()
         .context_menu
-        .get()
+        .lock()
+        .unwrap()
+        .as_ref()
         .ok_or("找不到桌宠菜单")?
         .menu
         .clone();
@@ -3059,5 +3765,389 @@ mod tests {
         // Explicit reset restores budget for the same window.
         guard.reset();
         assert!(guard.should_reassert(fg_b, false, t0 + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn migrates_legacy_settings_and_recovers_malformed_or_missing_character_selection() {
+        use crate::character_packs::archive::build_test_zip;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "yierbubu-d3-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let store = CharacterPackStore::new(root.join("character-packs"));
+
+        // 1. Legacy file with only preferences.character = "布布"
+        let legacy_path = root.join("legacy-bubu.json");
+        fs::write(
+            &legacy_path,
+            r#"{
+              "preferences": {
+                "character": "布布",
+                "scale": 80,
+                "opacity": 75,
+                "alwaysOnTop": false,
+                "keyProjection": true,
+                "devicesFacePet": true,
+                "keyboardLayout": "104",
+                "updateMode": "auto",
+                "restReminder": { "enabled": true, "minutes": 45, "condition": "interval" }
+              },
+              "position": { "x": 120, "y": 240 },
+              "click_through": true,
+              "ignored_update_version": "0.3.0"
+            }"#,
+        )
+        .unwrap();
+        let mut legacy = SettingsFile::load(legacy_path);
+        let res = resolve_saved_selection(&mut legacy.saved, &store);
+        assert_eq!(effective_saved_selection(&legacy.saved), CharacterSelection::builtin_bubu());
+        assert_eq!(res.fallback_reason, None);
+        assert!(!res.repaired);
+        assert_eq!(legacy.saved.preferences.scale, 80);
+        assert_eq!(legacy.saved.preferences.opacity, 75);
+        assert!(legacy.saved.click_through);
+        assert_eq!(legacy.saved.position.unwrap().x, 120);
+
+        // 2. Malformed characterSelection must NOT drop scale/position/click_through/restReminder!
+        let malformed_path = root.join("malformed-selection.json");
+        fs::write(
+            &malformed_path,
+            r#"{
+              "preferences": {
+                "character": "布布",
+                "scale": 120,
+                "opacity": 65,
+                "keyProjection": true,
+                "devicesFacePet": true,
+                "keyboardLayout": "98",
+                "updateMode": "auto",
+                "restReminder": { "enabled": true, "minutes": 20, "condition": "interval" }
+              },
+              "characterSelection": { "packId": "../evil", "memberId": 42 },
+              "position": { "x": 310, "y": 420 },
+              "click_through": true
+            }"#,
+        )
+        .unwrap();
+        let mut malformed = SettingsFile::load(malformed_path);
+        let res = resolve_saved_selection(&mut malformed.saved, &store);
+        assert_eq!(effective_saved_selection(&malformed.saved), CharacterSelection::builtin_bubu());
+        assert!(res.fallback_reason.is_some());
+        assert!(res.repaired);
+        assert_eq!(malformed.saved.preferences.scale, 120);
+        assert_eq!(malformed.saved.preferences.opacity, 65);
+        assert!(malformed.saved.preferences.key_projection);
+        assert!(malformed.saved.preferences.devices_face_pet);
+        assert!(malformed.saved.preferences.rest_reminder.enabled);
+        assert_eq!(malformed.saved.preferences.rest_reminder.minutes, 20);
+        assert!(malformed.saved.click_through);
+        assert_eq!(malformed.saved.position.unwrap().y, 420);
+
+        // 3. Valid external selection round-trips across restart, keeping legacy character untouched
+        let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("character-packs")
+            .join("sprouts-full");
+        let zip_bytes = build_test_zip(&[
+            ("manifest.json", &fs::read(fixture_dir.join("manifest.json")).unwrap(), None),
+            ("characters/a.json", &fs::read(fixture_dir.join("characters/a.json")).unwrap(), None),
+            ("characters/b.json", &fs::read(fixture_dir.join("characters/b.json")).unwrap(), None),
+        ]);
+        let ybpack = root.join("sprouts.ybpack");
+        fs::write(&ybpack, zip_bytes).unwrap();
+        store.install_from_archive(&ybpack).unwrap();
+
+        let ext_path = root.join("external-selection.json");
+        let mut ext_file = SettingsFile::load(ext_path.clone());
+        ext_file.saved.preferences.character = Character::布布;
+        ext_file.saved.preferences.opacity = 85;
+        ext_file.saved.character_selection = RawSelectionField::Valid(CharacterSelection {
+            pack_id: "example.sprouts".into(),
+            member_id: "leaf".into(),
+        });
+        ext_file.save().unwrap();
+
+        // Check camelCase serialization field names match desktopApi.ts
+        let raw_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ext_path).unwrap()).unwrap();
+        assert_eq!(raw_json["characterSelection"]["packId"], "example.sprouts");
+        assert_eq!(raw_json["characterSelection"]["memberId"], "leaf");
+        assert_eq!(raw_json["preferences"]["character"], "布布");
+
+        // Reload after restart -> external selection active, no fallback
+        let mut reloaded = SettingsFile::load(ext_path.clone());
+        let res = resolve_saved_selection(&mut reloaded.saved, &store);
+        let reloaded_sel = effective_saved_selection(&reloaded.saved);
+        assert_eq!(reloaded_sel.pack_id, "example.sprouts");
+        assert_eq!(reloaded_sel.member_id, "leaf");
+        assert_eq!(res.fallback_reason, None);
+        assert!(!res.repaired);
+
+        // 4. Uninstall pack while app is offline -> next startup falls back to 布布 with reason & preserves opacity
+        store
+            .uninstall_pack("example.sprouts", &CharacterSelection::builtin_yier())
+            .unwrap();
+        let mut after_delete = SettingsFile::load(ext_path);
+        let res = resolve_saved_selection(&mut after_delete.saved, &store);
+        assert_eq!(effective_saved_selection(&after_delete.saved), CharacterSelection::builtin_bubu());
+        assert!(res.fallback_reason.as_deref().unwrap_or("").contains("example.sprouts"));
+        assert!(res.repaired);
+        assert_eq!(after_delete.saved.preferences.opacity, 85);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checks_exit_animation_presence_and_dynamic_menu_action_ids() {
+        use crate::character_packs::archive::build_test_zip;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("yierbubu-e1e3-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let store = CharacterPackStore::new(root.join("character-packs"));
+
+        // Builtin members have registered exit animations.
+        assert!(selection_has_exit_animation(
+            &CharacterSelection::builtin_yier(),
+            &store
+        ));
+        assert!(selection_has_exit_animation(
+            &CharacterSelection::builtin_bubu(),
+            &store
+        ));
+
+        // Zero-registration external pack has NO exit animation -> skips 2850ms wait & show.
+        let zero_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("character-packs")
+            .join("zero-registration-omitted");
+        let zip_bytes = build_test_zip(&[
+            ("manifest.json", &fs::read(zero_dir.join("manifest.json")).unwrap(), None),
+            ("characters/a.json", &fs::read(zero_dir.join("characters/a.json")).unwrap(), None),
+            ("characters/b.json", &fs::read(zero_dir.join("characters/b.json")).unwrap(), None),
+        ]);
+        let ybpack = root.join("zero.ybpack");
+        fs::write(&ybpack, zip_bytes).unwrap();
+        store.install_from_archive(&ybpack).unwrap();
+        assert!(!selection_has_exit_animation(
+            &CharacterSelection {
+                pack_id: "example.zero.omitted".into(),
+                member_id: "leaf".into(),
+            },
+            &store
+        ));
+        assert_eq!(
+            exit_animation_timeout_ms(&CharacterSelection::builtin_yier(), &store),
+            Some(2850)
+        );
+        assert_eq!(
+            exit_animation_timeout_ms(
+                &CharacterSelection {
+                    pack_id: "example.zero.omitted".into(),
+                    member_id: "leaf".into(),
+                },
+                &store
+            ),
+            None
+        );
+
+        // External member with declared G3 exit durationMs = 1100 -> timeout = 1250ms; partner without exit -> None.
+        let custom_exit_manifest = serde_json::to_vec(&serde_json::json!({
+            "apiVersion": 1,
+            "id": "example.g3exit",
+            "name": "退场时长测试包",
+            "version": "1.0.0",
+            "author": "Tester",
+            "members": [
+                {
+                    "id": "leaf",
+                    "name": "小叶",
+                    "model": "characters/a.json",
+                    "actions": [{
+                        "id": "bye",
+                        "triggers": [{ "type": "exit" }],
+                        "behavior": {
+                            "durationMs": 1100,
+                            "target": "head.y",
+                            "keyframes": [[0, 0], [1100, 70]]
+                        }
+                    }]
+                },
+                { "id": "bud", "name": "小芽", "model": "characters/b.json" }
+            ]
+        }))
+        .unwrap();
+        let g3_zip = build_test_zip(&[
+            ("manifest.json", &custom_exit_manifest, None),
+            ("characters/a.json", &fs::read(zero_dir.join("characters/a.json")).unwrap(), None),
+            ("characters/b.json", &fs::read(zero_dir.join("characters/b.json")).unwrap(), None),
+        ]);
+        let g3_path = root.join("g3exit.ybpack");
+        fs::write(&g3_path, g3_zip).unwrap();
+        store.install_from_archive(&g3_path).unwrap();
+        assert_eq!(
+            exit_animation_timeout_ms(
+                &CharacterSelection {
+                    pack_id: "example.g3exit".into(),
+                    member_id: "leaf".into(),
+                },
+                &store
+            ),
+            Some(1250)
+        );
+        assert_eq!(
+            exit_animation_timeout_ms(
+                &CharacterSelection {
+                    pack_id: "example.g3exit".into(),
+                    member_id: "bud".into(),
+                },
+                &store
+            ),
+            None
+        );
+
+        // Dynamic Linux native menu IDs carry selection_version to drop stale events.
+        assert_eq!(
+            menu_action_for_id("act:7:nod", true, false, false, Character::一二),
+            Some(MenuAction::InteractAction {
+                action_id: "nod".into(),
+                selection_version: 7,
+            })
+        );
+        assert_eq!(
+            menu_action_for_id("act:notanumber:nod", true, false, false, Character::一二),
+            None
+        );
+
+        // Frontend custom menu JSON payload matches Rust MenuAction::InteractAction.
+        let parsed: MenuAction = serde_json::from_str(
+            r#"{ "interactAction": { "actionId": "bloom", "selectionVersion": 12 } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            MenuAction::InteractAction {
+                action_id: "bloom".into(),
+                selection_version: 12,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn falls_back_cleanly_when_active_pack_model_is_corrupted_on_disk_at_restart() {
+        use crate::character_packs::archive::build_test_zip;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "yierbubu-f2-corrupt-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let store_dir = root.join("character-packs");
+        let store = CharacterPackStore::new(store_dir.clone());
+
+        let pack_fixture = |name: &str, out: &str| {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("tests")
+                .join("fixtures")
+                .join("character-packs")
+                .join(name);
+            let bytes = build_test_zip(&[
+                ("manifest.json", &fs::read(dir.join("manifest.json")).unwrap(), None),
+                ("characters/a.json", &fs::read(dir.join("characters/a.json")).unwrap(), None),
+                ("characters/b.json", &fs::read(dir.join("characters/b.json")).unwrap(), None),
+            ]);
+            let dest = root.join(out);
+            fs::write(&dest, bytes).unwrap();
+            dest
+        };
+
+        let sprouts_zip = pack_fixture("sprouts-full", "sprouts.ybpack");
+        let zero_zip = pack_fixture("zero-registration-omitted", "zero.ybpack");
+        store.install_from_archive(&sprouts_zip).unwrap();
+        store.install_from_archive(&zero_zip).unwrap();
+
+        // Persist active external pack plus custom user settings & position.
+        let settings_path = root.join("desktop.json");
+        let mut settings = SettingsFile::load(settings_path.clone());
+        settings.saved.preferences.character = Character::布布;
+        settings.saved.preferences.opacity = 70;
+        settings.saved.preferences.scale = 115;
+        settings.saved.preferences.keyboard_layout = KeyboardLayout::Layout108;
+        settings.saved.preferences.rest_reminder.enabled = true;
+        settings.saved.preferences.rest_reminder.minutes = 40;
+        settings.saved.position = Some(Position {
+            x: 222,
+            y: 333,
+            #[cfg(target_os = "macos")]
+            scale: None,
+        });
+        settings.saved.click_through = true;
+        settings.saved.character_selection = RawSelectionField::Valid(CharacterSelection {
+            pack_id: "example.sprouts".into(),
+            member_id: "leaf".into(),
+        });
+        settings.save().unwrap();
+
+        // Corrupt active pack's characters/a.json on disk and plant a stale interrupted install dir.
+        let active_model = store_dir
+            .join("packs")
+            .join("pack_.example.sprouts")
+            .join("characters")
+            .join("a.json");
+        fs::write(&active_model, b"{truncated model json").unwrap();
+        fs::create_dir_all(store_dir.join("packs").join(".tmp-interrupted")).unwrap();
+
+        // Simulate app restart.
+        let restarted_store = CharacterPackStore::new(store_dir.clone());
+        assert!(!store_dir.join("packs").join(".tmp-interrupted").exists());
+        let mut restarted_settings = SettingsFile::load(settings_path);
+        let res = resolve_saved_selection(&mut restarted_settings.saved, &restarted_store);
+
+        assert_eq!(effective_saved_selection(&restarted_settings.saved), CharacterSelection::builtin_bubu());
+        assert!(res.repaired);
+        assert!(res
+            .fallback_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("example.sprouts"));
+        // All unrelated preferences and window position stay untouched.
+        assert_eq!(restarted_settings.saved.preferences.opacity, 70);
+        assert_eq!(restarted_settings.saved.preferences.scale, 115);
+        assert!(matches!(
+            restarted_settings.saved.preferences.keyboard_layout,
+            KeyboardLayout::Layout108
+        ));
+        assert!(restarted_settings.saved.preferences.rest_reminder.enabled);
+        assert_eq!(restarted_settings.saved.preferences.rest_reminder.minutes, 40);
+        assert_eq!(restarted_settings.saved.position.unwrap().x, 222);
+        assert_eq!(restarted_settings.saved.position.unwrap().y, 333);
+        assert!(restarted_settings.saved.click_through);
+        // Other healthy installed pack remains completely intact & loadable.
+        assert!(restarted_store.load_pack_data("example.zero.omitted").is_ok());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

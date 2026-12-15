@@ -9,36 +9,43 @@ import {
   type MouseButton, type MouseClickEffect, type MousePosition,
 } from './mouse';
 import {
-  drawBearScene, drawSceneChair, releaseInteractionLayers, scene, typingHover,
-  type Character, type HeadHitArea, type HeadRubMotion, type PawMotion,
+  scene, typingHover,
+  type Character, type HeadRubMotion, type PawMotion,
 } from './bearScene';
-import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from './fishing';
-import { fishingChairMotion, fishingEnterMs, fishingHandoff } from './fishingChairMotion';
+import { isTimelineBehavior } from './characters/behavior';
+import { ActionRegistry, type IdleActionBinding } from './characters/actions';
+import { ActivationCoordinator } from './characters/activation';
+import { createBuiltinPackRuntime } from './characters/builtin/runtime';
+import { BUILTIN_PACK_ID, legacyCharacterToRef, refToLegacyCharacter } from './characters/builtin/catalog';
+import { CharacterRuntimeHost, findHitRegionAt, hitTestRegionById } from './characters/runtime';
+import type { ActionRegistration, CharacterRef, HitRegion, MemberFrame, PackRuntime } from './characters/types';
+import { createVectorPackRuntime, type VectorPackRuntime } from './characters/vector/runtime';
+import { fishingFrameMs } from './fishing';
+import { fishingEnterMs, fishingHandoff } from './fishingChairMotion';
 import { mix, smoothStep } from './drawUtils';
 import {
   bobaDurationMs, deepSleepIdleMs, deskIdleEnterMs, deskIdleExitPoseAt, deskIdleFrameMs, deskIdlePoseAt, idleDelayMs,
   isLateNight, shortIdleCooldownMs, teaDurationMs, shortIdleMaxMs, shortIdleMinMs, shortIdleTriggerChance, type DeskIdlePose,
   type IdleKind,
 } from './idleActions';
-import { characterSwitchMs, drawCharacterSwitch, switchHoldUntil } from './characterSwitch';
-import { drawEntrance, entranceMs } from './entrance';
-import { drawExit, exitHoldUntil, exitMs } from './exit';
-import { drawStretchFrame } from './stretch';
-import { stretchChairMotion, stretchDurationMs } from './stretchMotion';
+import { characterSwitchMs } from './characterSwitch';
+import { stretchDurationMs } from './stretchMotion';
 import { whistleDurationMs } from './whistle';
-import { drawMakeupFrame } from './makeup';
 import { makeupDurationMs, makeupNextFrameIn } from './makeupMotion';
 import { nosePickDurationMs, nosePickNextFrameIn } from './nosePick';
 import { noodleDurationMs } from './noodle';
 import { drumstickDurationMs } from './drumstick';
-import { drawCheekRubFrame } from './cheekRub';
 import { cheekRubDurationMs, cheekRubExitDuration } from './cheekRubMotion';
-import { drawCheekPinchFrame, type CheekPinchMotion } from './cheekPinch';
+import type { CheekPinchMotion } from './cheekPinch';
 import {
   addCanvasKeyProjection, clearCanvasKeyProjections, clearDomKeyProjections, drawCanvasKeyProjections,
   showKeyProjection, type CanvasKeyProjection,
 } from './keyProjection';
-import { defaultRestReminder, tauri, type PassThroughCursor, type PetPreferences, type PetSettings } from './desktopApi';
+import {
+  defaultRestReminder, tauri,
+  type CharacterActivationRequest, type CharacterSelectionSnapshot, type PassThroughCursor,
+  type PetPreferences, type PetSettings, type ValidatedPackPayload,
+} from './desktopApi';
 import {
   drawRestReminderButton, drawRestReminderTitle, positionRestReminderButton, restReminderButtonDelayMs,
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
@@ -64,6 +71,7 @@ const typingIdleDelayMs = 450;
 const keyReleaseForMouse = 0.38;
 const headRubRadius = 78;
 const windowDragThreshold = 4;
+const vectorHoldMs = 400;
 const rapidKeyGapMs = 300;
 const sweatDelayMs = 3_000;
 const sweatFadeMs = 240;
@@ -132,6 +140,15 @@ interface HeadRubGesture {
   sample?: { clientX: number; clientY: number; bounds: DOMRect; pending: boolean };
 }
 
+interface VectorGesture {
+  pointerId: number;
+  area: string;
+  start: MousePosition;
+  clientStart: MousePosition;
+  active?: ActionRegistration;
+  holdTimer?: number;
+}
+
 interface PendingKeyTap {
   pointerId: number;
   start: MousePosition;
@@ -145,45 +162,29 @@ interface FishingMotion {
 
 type LongIdleKind = 'fishing' | 'phone';
 type RestReminder =
+  | { phase: 'vector'; startedAt: number; respondBy: number | null }
   | { phase: 'rubbing'; respondBy: number | null }
   | { phase: 'closing'; rubbingElapsedMs: number; stretch: boolean }
   | { phase: 'stretching' };
 
 const shortIdleActions = {
-  tea: { durationMs: teaDurationMs, weight: 2 },
-  boba: { durationMs: bobaDurationMs, weight: 2 },
-  noodle: { durationMs: noodleDurationMs, weight: 0 },
-  drumstick: { durationMs: drumstickDurationMs, weight: 0 },
-  cheekRub: { durationMs: cheekRubDurationMs, weight: 2 },
-  stretch: { durationMs: stretchDurationMs, weight: 2 },
-  whistle: { durationMs: whistleDurationMs, weight: 1 },
-  makeup: {
-    durationMs: makeupDurationMs, weight: 2, nextFrameIn: makeupNextFrameIn,
-    ready: (character: Character) => character === '一二',
-  },
+  tea: { durationMs: teaDurationMs },
+  boba: { durationMs: bobaDurationMs },
+  noodle: { durationMs: noodleDurationMs },
+  drumstick: { durationMs: drumstickDurationMs },
+  cheekRub: { durationMs: cheekRubDurationMs },
+  stretch: { durationMs: stretchDurationMs },
+  whistle: { durationMs: whistleDurationMs },
+  makeup: { durationMs: makeupDurationMs, nextFrameIn: makeupNextFrameIn },
   nosePick: {
-    durationMs: nosePickDurationMs, weight: 2, nextFrameIn: (elapsedMs: number) => nosePickNextFrameIn(elapsedMs, deskIdleFrameMs),
-    ready: (character: Character) => character === '布布',
+    durationMs: nosePickDurationMs,
+    nextFrameIn: (elapsedMs: number) => nosePickNextFrameIn(elapsedMs, deskIdleFrameMs),
   },
 };
 type ShortIdleKind = keyof typeof shortIdleActions;
-const shortIdleKinds = Object.keys(shortIdleActions) as ShortIdleKind[];
 
 function isShortIdle(kind: string): kind is ShortIdleKind {
   return Object.prototype.hasOwnProperty.call(shortIdleActions, kind);
-}
-
-function pickShortIdle(character: Character): ShortIdleKind {
-  const available = shortIdleKinds.filter(kind => {
-    const action = shortIdleActions[kind];
-    return action.weight > 0 && (!('ready' in action) || action.ready(character));
-  });
-  let draw = Math.random() * available.reduce((total, kind) => total + shortIdleActions[kind].weight, 0);
-  for (const kind of available) {
-    draw -= shortIdleActions[kind].weight;
-    if (draw < 0) return kind;
-  }
-  return available[available.length - 1];
 }
 
 function randomShortIdleDelay(): number {
@@ -324,6 +325,59 @@ async function startBearScene(
     keyboardLayout: initialLayout,
   };
   let character = syncCharacter();
+  const runtimeHost = new CharacterRuntimeHost(createBuiltinPackRuntime(), legacyCharacterToRef(character).memberId);
+  const actionRegistry = new ActionRegistry(runtimeHost.runtime, runtimeHost.memberId);
+  let activeVectorRuntime: VectorPackRuntime | null = null;
+  let vectorPointerGesture: VectorGesture | null = null;
+  let exitConfirmed = false;
+  let exitDuration = 0;
+  let vectorHandoff: { from: string; startedAt: number; duration: number } | null = null;
+  let vectorIdle: IdleActionBinding | undefined;
+  let startupSelection: CharacterRef | null = null;
+  let startupSelectionVersion = 0;
+
+  function isVectorRuntime(runtime: PackRuntime): runtime is VectorPackRuntime {
+    return 'controller' in runtime;
+  }
+
+  function trialDrawRuntime(runtime: PackRuntime, memberId: string): void {
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = 60;
+    probeCanvas.height = 50;
+    const probeCtx = probeCanvas.getContext('2d');
+    if (!probeCtx) {
+      probeCanvas.width = 0;
+      throw new Error('无法创建角色包试绘画布');
+    }
+    try {
+      probeCtx.setTransform(probeCanvas.width / scene.width, 0, 0, probeCanvas.height / scene.height, 0, 0);
+      runtime.drawMember(probeCtx, {
+        memberId,
+        nowMs: performance.now(),
+        facing: 'left',
+        workstation: {
+          mouse: mouseHomeFor(workstation.keyboardLayout),
+          mouseButtons: { ...emptyMouseButtonDepths },
+          keyboardLayout: workstation.keyboardLayout,
+          devicesFacePet: workstation.devicesFacePet,
+          pressDepths: new Map(),
+        },
+        leftPaw: null,
+        rightPaw: null,
+        headRub: { x: 0, y: 0, amount: 0 },
+        sweat: null,
+        cleanFrame: true,
+      });
+    } finally {
+      probeCanvas.width = 0;
+    }
+  }
+
+  function syncActiveMember(memberId: string): void {
+    runtimeHost.selectMember(memberId);
+    actionRegistry.bind(runtimeHost.runtime, runtimeHost.memberId);
+    activeVectorRuntime?.controller.reset();
+  }
 
   function applySceneOpacity(): void {
     const percentage = passThroughHovered && exitStartedAt === null
@@ -397,6 +451,11 @@ async function startBearScene(
         }
       }
       character = settings.preferences.character;
+      syncActiveMember(legacyCharacterToRef(character).memberId);
+      if (settings.characterSelection) {
+        startupSelection = settings.characterSelection;
+        startupSelectionVersion = settings.selectionVersion ?? 1;
+      }
       projectionEnabled = settings.preferences.keyProjection;
       restPreferences = settings.preferences.restReminder ?? defaultRestReminder;
       workstation.devicesFacePet = settings.preferences.devicesFacePet;
@@ -442,7 +501,9 @@ async function startBearScene(
     return !windowVisible || (document.hidden && !nativeReveal);
   }
 
-  let entranceStartedAt: number | null = isHidden() ? null : performance.now();
+  const restoreExternal = startupSelection && startupSelection.packId !== BUILTIN_PACK_ID;
+  let entranceStartedAt: number | null = isHidden() || restoreExternal || !actionRegistry.planEntrance().animate
+    ? null : performance.now();
   const inputs = new Map<string, KeyMotion>();
   const motions = new Map<KeyPlacement, KeyMotion>();
   const mouseButtons: Record<MouseButton, MouseButtonMotion> = {
@@ -455,7 +516,7 @@ async function startBearScene(
   const right: HandMotion = { ...left };
   const headRub: HeadRubMotion = { x: 0, y: 0, amount: 0 };
   const cheekPinch: CheekPinchMotion = { x: 0, y: 0, amount: 0, returning: false };
-  let headHitArea: HeadHitArea | null = null;
+  let hitRegions: readonly HitRegion[] = [];
   let headRubGesture: HeadRubGesture | null = null;
   let cheekPinchGesture: HeadRubGesture | null = null;
   let pendingKeyTap: PendingKeyTap | null = null;
@@ -525,6 +586,15 @@ async function startBearScene(
   }
 
   function dismissRestReminder(now: number, stretch: boolean): void {
+    if (restReminder?.phase === 'vector') {
+      activeVectorRuntime?.controller.stopTimeline();
+      finishRestReminder(now);
+      lastActivityAt = now;
+      vectorIdle = undefined;
+      if (stretch) startVectorAction(actionRegistry.restReminderAcknowledgeAction(), now);
+      scheduleMotion();
+      return;
+    }
     if (restReminder?.phase !== 'rubbing' || activeIdle?.kind !== 'cheekRub') return;
     restReminder = { phase: 'closing', rubbingElapsedMs: now - activeIdle.startedAt, stretch };
     restButton.hidden = true;
@@ -535,6 +605,25 @@ async function startBearScene(
 
   function advanceRestReminder(now: number): boolean {
     if (isHidden() || exitStartedAt !== null || entranceStartedAt !== null) return false;
+    if (activeVectorRuntime) {
+      if (restReminder?.phase === 'vector') {
+        if (restReminder.respondBy === null && now >= restReminder.startedAt + restReminderButtonDelayMs) {
+          restReminder.respondBy = now + restReminderResponseMs;
+          restButton.hidden = false;
+          armRestTimer(restReminder.respondBy);
+        } else if (restReminder.respondBy !== null && now >= restReminder.respondBy) {
+          dismissRestReminder(now, false);
+        }
+      } else if (now >= restDueAt && !vectorPointerGesture && !pendingKeyTap && !vectorHandoff) {
+        restDueAt = Infinity;
+        restReminder = { phase: 'vector', startedAt: now, respondBy: null };
+        activeVectorRuntime.controller.stopTimeline();
+        startVectorAction(actionRegistry.restReminderStartAction(), now);
+        armRestTimer(now + restReminderButtonDelayMs);
+        scheduleIdleTick(now);
+      }
+      return false;
+    }
     if (restReminder?.phase === 'rubbing' && activeIdle?.kind === 'cheekRub') {
       if (restReminder.respondBy === null) {
         if (now - activeIdle.startedAt >= restReminderButtonDelayMs) {
@@ -583,12 +672,12 @@ async function startBearScene(
     restPreferences = next;
     const now = performance.now();
     if (!restReminder) restartRestTimer(now);
-    else if (!next.enabled && restReminder.phase === 'rubbing') dismissRestReminder(now, false);
+    else if (!next.enabled && (restReminder.phase === 'rubbing' || restReminder.phase === 'vector')) dismissRestReminder(now, false);
     else if (!next.enabled && restReminder.phase === 'closing') restReminder.stretch = false;
   }
 
   restButton.addEventListener('click', () => {
-    if (restReminder?.phase !== 'rubbing' || restReminder.respondBy === null) return;
+    if ((restReminder?.phase !== 'rubbing' && restReminder?.phase !== 'vector') || restReminder.respondBy === null) return;
     const now = performance.now();
     dismissRestReminder(now, now < restReminder.respondBy);
     render();
@@ -706,8 +795,42 @@ async function startBearScene(
     return Math.max(lastActivityAt + shortIdleDelayMs, lastShortIdleEndedAt + shortIdleCooldownMs);
   }
 
+  function startVectorAction(action: ActionRegistration | undefined, now: number): void {
+    if (action && activeVectorRuntime?.controller.startTimeline(action, now)) scheduleMotion();
+  }
+
+  function updateVectorActions(now: number): void {
+    if (!activeVectorRuntime) return;
+    const controller = activeVectorRuntime.controller;
+    if (restReminder || vectorPointerGesture || controller.isPointerActive || inputs.size || hasHeldMouseButton()) return;
+    // Manual actions finish first. A higher priority idle may replace a looping idle.
+    if (controller.isAnimating && (!vectorIdle || controller.activeTimelineActionId !== vectorIdle.action.id)) return;
+    const idle = actionRegistry.pickIdleAction(now - lastActivityAt);
+    if (idle && idle !== vectorIdle) {
+      vectorIdle = idle;
+      const { action } = idle;
+      const behavior = action.behavior;
+      startVectorAction(idle.loop && isTimelineBehavior(behavior)
+        ? { ...action, behavior: { ...behavior, loop: true } } : action, now);
+    } else if (!controller.isAnimating) {
+      const picked = actionRegistry.tryPickRandomAction(now, lastActivityAt, Math.random);
+      startVectorAction(picked?.action, now);
+    }
+  }
+
   function nextIdleWaitMs(now: number): number {
-    return Math.min(lastActivityAt + idleDelayMs, nextShortIdleAt()) - now;
+    if (activeVectorRuntime) {
+      const blink = activeVectorRuntime.nextBlinkDelay(runtimeHost.memberId, now);
+      if (restReminder) return Math.min(blink, reducedMotion.matches ? Infinity : restReminderTitleFrameMs);
+      if (vectorPointerGesture || inputs.size || hasHeldMouseButton()) return blink;
+      const elapsed = now - lastActivityAt;
+      const next = actionRegistry.index.idle.find(entry => entry.afterMs > elapsed);
+      const idleDue = actionRegistry.pickIdleAction(elapsed) !== vectorIdle ? 0 : (next?.afterMs ?? Infinity) - elapsed;
+      return Math.min(blink, idleDue, actionRegistry.nextRandomCheckAt(now, lastActivityAt) - now);
+    }
+    const longIdleAt = actionRegistry.hasIdleActions() ? lastActivityAt + idleDelayMs : Infinity;
+    const shortIdleAt = actionRegistry.hasRandomActions() ? nextShortIdleAt() : Infinity;
+    return Math.min(longIdleAt, shortIdleAt) - now;
   }
 
   function startIdle(kind: IdleKind, now: number, manual = false): void {
@@ -741,7 +864,8 @@ async function startBearScene(
   }
 
   function armIdleTimer(now: number, waitMs: number): void {
-    const delay = Math.max(1, Math.ceil(waitMs));
+    if (!Number.isFinite(waitMs)) return;
+    const delay = Math.min(2_147_483_647, Math.max(1, Math.ceil(waitMs)));
     idleTimerAt = now + delay;
     idleTimer = window.setTimeout(updateIdleScene, delay);
   }
@@ -752,6 +876,11 @@ async function startBearScene(
     idleTimerAt = Infinity;
     if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null) return;
 
+    if (activeVectorRuntime) {
+      // While a timeline is playing drawFrame evaluates new deadlines itself.
+      if (!vectorHandoff && !activeVectorRuntime.controller.isAnimating) armIdleTimer(now, nextIdleWaitMs(now));
+      return;
+    }
     if (!activeIdle) {
       if (pendingSleep || idleExit) return;
       armIdleTimer(now, nextIdleWaitMs(now));
@@ -863,31 +992,73 @@ async function startBearScene(
     }
   }
 
-  const restingChair = fishingChairMotion(0);
-
   function drawFrame(): void {
     const now = performance.now();
     holdUntil = 0;
     if (frameBuffer) ctx.reset?.();
     ctx.setTransform(canvas.width / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
     ctx.clearRect(0, 0, scene.width, scene.height);
+
+    const buildFrame = (overrides: Partial<MemberFrame> = {}): MemberFrame => ({
+      memberId: runtimeHost.memberId,
+      nowMs: now,
+      facing: 'left',
+      workstation,
+      leftPaw: left.pose,
+      rightPaw: right.pose,
+      headRub,
+      sweat: null,
+      gazeOffset: typingGaze,
+      typingOffset,
+      cleanFrame: false,
+      ...overrides,
+    });
+
     if (exitStartedAt !== null) {
-      const elapsed = Math.min(now - exitStartedAt, exitMs);
-      headHitArea = null;
+      const elapsed = Math.min(now - exitStartedAt, exitDuration);
       fishingFrameVisible = false;
-      drawExit(ctx, elapsed, character, workstation);
-      holdUntil = exitStartedAt + exitHoldUntil(elapsed);
+      const transition = { kind: 'exit' as const, elapsedMs: elapsed, memberId: runtimeHost.memberId };
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ transition }));
+      holdUntil = exitStartedAt + runtimeHost.transitionHoldUntil(transition);
       return;
     }
     if (entranceStartedAt !== null) {
       const elapsed = now - entranceStartedAt;
-      if (elapsed < entranceMs) {
-        headHitArea = null;
+      if (elapsed < actionRegistry.planEntrance().durationMs) {
         fishingFrameVisible = false;
-        drawEntrance(ctx, elapsed, character, workstation);
+        const transition = { kind: 'entrance' as const, elapsedMs: elapsed, memberId: runtimeHost.memberId };
+        hitRegions = runtimeHost.draw(ctx, buildFrame({ transition }));
+        holdUntil = entranceStartedAt + runtimeHost.transitionHoldUntil(transition);
         return;
       }
       endEntrance(now);
+    }
+    if (activeVectorRuntime) {
+      const facing = gazeKey ? keyPosition(gazeKey, workstation.devicesFacePet).facing : 'left';
+      if (vectorHandoff) {
+        const elapsedMs = now - vectorHandoff.startedAt;
+        if (elapsedMs < vectorHandoff.duration) {
+          const transition = {
+            kind: 'handoff' as const, fromMemberId: vectorHandoff.from, toMemberId: runtimeHost.memberId, elapsedMs,
+          };
+          hitRegions = runtimeHost.draw(ctx, buildFrame({ facing, transition }));
+          holdUntil = vectorHandoff.startedAt + runtimeHost.transitionHoldUntil(transition);
+          return;
+        }
+        vectorHandoff = null;
+        lastActivityAt = now;
+      }
+      advanceRestReminder(now);
+      updateVectorActions(now);
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ facing, cleanFrame: true }));
+      if (restReminder?.phase === 'vector') {
+        drawRestReminderTitle(ctx, now - restReminder.startedAt, reducedMotion.matches);
+        if (restReminder.respondBy !== null) {
+          drawRestReminderButton(ctx, restButton, reducedMotion.matches, now - restReminder.respondBy + restReminderResponseMs);
+        }
+      }
+      drawMouseClickEffects(ctx, mouseClickEffects, runtimeHost.deviceTheme.mouse === 'pink', now, scene.width);
+      return;
     }
     updateCharacterSwitch(now);
     // Sweat already keeps animation frames running throughout its fade.
@@ -909,22 +1080,28 @@ async function startBearScene(
     }
     const amount = isFishingVisible(fishing) ? fishing.amount : 0;
     const facing = gazeKey ? keyPosition(gazeKey, workstation.devicesFacePet).facing : 'left';
+    const pinkMouse = runtimeHost.deviceTheme.mouse === 'pink';
     if (characterSwitch) {
-      headHitArea = null;
       fishingFrameVisible = false;
       const elapsed = now - characterSwitch.startedAt;
-      drawCharacterSwitch(ctx, elapsed, character, characterSwitch.to, facing, workstation);
-      holdUntil = characterSwitch.startedAt + switchHoldUntil(elapsed);
+      const transition = {
+        kind: 'handoff' as const,
+        fromMemberId: runtimeHost.memberId,
+        toMemberId: legacyCharacterToRef(characterSwitch.to).memberId,
+        elapsedMs: elapsed,
+      };
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ facing, transition }));
+      holdUntil = characterSwitch.startedAt + runtimeHost.transitionHoldUntil(transition);
       return;
     }
     if (cheekPinch.amount > 0) {
       fishingFrameVisible = false;
-      headHitArea = drawCheekPinchFrame(ctx, workstation, character, cheekPinch);
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, cheekPinch }));
       return;
     }
     fishingFrameVisible = amount >= fishingHandoff;
     if (deskIdle?.kind === 'makeup') {
-      headHitArea = drawMakeupFrame(ctx, workstation, deskIdle.pose);
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle }));
       return;
     }
     if (deskIdle?.kind === 'cheekRub') {
@@ -934,10 +1111,7 @@ async function startBearScene(
         : null;
       const offset = reminder?.phase === 'rubbing' ? restReminderSceneOffset
         : exit ? restReminderSceneOffset * (1 - smoothStep(exit.elapsed / exit.duration)) : 0;
-      ctx.save();
-      ctx.translate(0, offset);
-      headHitArea = drawCheekRubFrame(ctx, workstation, character, deskIdle.pose);
-      ctx.restore();
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, sceneOffsetY: offset }));
       if (reminder?.phase === 'rubbing' && activeIdle) {
         drawRestReminderTitle(ctx, now - activeIdle.startedAt, reducedMotion.matches);
         if (reminder.respondBy !== null) {
@@ -950,40 +1124,23 @@ async function startBearScene(
       return;
     }
     if (deskIdle?.kind === 'stretch') {
-      const { artwork, chairMs } = deskIdle.pose;
-      const chair = stretchChairMotion(chairMs);
-      headHitArea = artwork
-        ? drawStretchFrame(ctx, workstation, character, artwork, chair)
-        : drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, headRub, sweatMotion, chair);
-      if (!artwork) drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ facing, sweat: sweatMotion, deskIdle }));
+      if (!deskIdle.pose.artwork) drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
       return;
     }
     if (!fishing || amount === 0) {
-      headHitArea = drawBearScene(ctx, left.pose, right.pose, workstation, character, 'left', headRub, sweatMotion,
-        undefined, 1, deskIdle, false, deskIdle ? undefined : typingGaze, typingOffset, true);
-      drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, cleanFrame: true }));
+      drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
       return;
     }
 
-    if (fishingFrameVisible) {
-      const entryTime = fishingEntryFrame * fishingFrameMs;
-      const elapsed = entryTime + fishingEntryOffsetMs + Math.max(0, fishing.elapsedMs - fishingCycleStartMs);
-      const titleOpacity = smoothStep((amount - 0.82) / 0.18);
-      drawSceneChair(ctx, character, { swivel: 1 });
-      headHitArea = drawFishingFrame(ctx, character, elapsed, titleOpacity);
-      // 唤醒时先把当前拍鱼动作收回交接帧，再沿同一段坐姿动画返回。
-      const exitFrom = Math.min(1, fishing.elapsedMs / fishingEnterMs);
-      if (idleExit?.kind === 'fishing' && amount < exitFrom && exitFrom > fishingHandoff) {
-        ctx.save();
-        ctx.globalAlpha = smoothStep((exitFrom - amount) / (exitFrom - fishingHandoff));
-        headHitArea = drawFishingFrame(ctx, character, entryTime, 0);
-        ctx.restore();
-      }
-      return;
+    hitRegions = runtimeHost.draw(ctx, buildFrame({
+      sweat: sweatMotion,
+      fishing: { amount, elapsedMs: fishing.elapsedMs, exiting: idleExit?.kind === 'fishing' },
+    }));
+    if (!fishingFrameVisible) {
+      drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
     }
-    headHitArea = drawBearScene(ctx, left.pose, right.pose, workstation, character, 'left',
-      headRub, sweatMotion, amount === 0 ? restingChair : fishingChairMotion(amount), 1, null, false, typingGaze, typingOffset);
-    drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
   }
 
   function syncCharacter(): Character {
@@ -991,6 +1148,10 @@ async function startBearScene(
   }
 
   function updateSceneLabel(): void {
+    if (activeVectorRuntime) {
+      canvas.setAttribute('aria-label', runtimeHost.member.name);
+      return;
+    }
     const label = exitStartedAt !== null ? `${character}正在蹬桌下班`
       : entranceStartedAt !== null ? `${character}正在从键盘后粗现`
       : characterSwitch ? `${character}正在交接给${characterSwitch.to}`
@@ -1012,6 +1173,7 @@ async function startBearScene(
 
     if (characterSwitch && now - characterSwitch.startedAt >= characterSwitchMs) {
       character = characterSwitch.to;
+      syncActiveMember(legacyCharacterToRef(character).memberId);
       characterSwitch = null;
       updateSceneLabel();
       status.textContent = `已选择${character}`;
@@ -1019,6 +1181,15 @@ async function startBearScene(
     // 快速切回时先完成当前交接，再按最后一次选择继续。
     if (!characterSwitch && selectedCharacter !== character && !currentDeskIdleAt(now)
       && !isFishingVisible(fishingMotionAt(now))) {
+      const targetMemberId = legacyCharacterToRef(selectedCharacter).memberId;
+      const handoffPlan = actionRegistry.planHandoff(runtimeHost.memberId, targetMemberId);
+      if (!handoffPlan.animate) {
+        character = selectedCharacter;
+        syncActiveMember(targetMemberId);
+        updateSceneLabel();
+        status.textContent = `已选择${character}`;
+        return;
+      }
       characterSwitch = { to: selectedCharacter, startedAt: now };
       updateSceneLabel();
       status.textContent = `正在切换到${selectedCharacter}`;
@@ -1032,6 +1203,11 @@ async function startBearScene(
     if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null) return;
 
     const now = performance.now();
+    if (activeVectorRuntime) {
+      render();
+      scheduleIdleTick(performance.now());
+      return;
+    }
     if (activeIdle === null) {
       if (pendingSleep || idleExit) {
         scheduleMotion();
@@ -1043,12 +1219,18 @@ async function startBearScene(
       }
       // 移动鼠标时只记录时间，等到原来的定时器到期再按最新活动时间计算下一步。
       if (now >= lastActivityAt + idleDelayMs) {
-        startIdle(pickLongIdle(now), now);
+        if (actionRegistry.hasIdleActions()) startIdle(pickLongIdle(now), now);
       } else if (now >= nextShortIdleAt()) {
         shortIdleAttemptedForAt = lastActivityAt;
         shortIdleDelayMs = randomShortIdleDelay();
-        if (Math.random() < shortIdleTriggerChance) {
-          startIdle(pickShortIdle(character), now);
+        if (actionRegistry.hasRandomActions() && Math.random() < shortIdleTriggerChance) {
+          const picked = actionRegistry.pickWeightedRandomAction(Math.random, (entry) => isShortIdle(entry.action.id));
+          if (picked && isShortIdle(picked.action.id)) {
+            startIdle(picked.action.id, now);
+          } else {
+            scheduleIdleTick(now);
+            return;
+          }
         } else {
           scheduleIdleTick(now);
           return;
@@ -1068,8 +1250,7 @@ async function startBearScene(
 
   function triggerInteraction(kind: ShortIdleKind): void {
     if (exitStartedAt !== null || isHidden() || characterSwitch) return;
-    const action = shortIdleActions[kind];
-    if ('ready' in action && !action.ready(character)) return;
+    if (!actionRegistry.findMenuAction(kind)) return;
     const now = performance.now();
     endEntrance(now);
     finishRestReminder(now);
@@ -1084,7 +1265,15 @@ async function startBearScene(
   }
 
   function recordActivity(): void {
-    if (inputEnabled) wakeFromIdle();
+    if (!inputEnabled) return;
+    if (activeVectorRuntime) {
+      vectorIdle = undefined;
+      if (activeVectorRuntime.controller.activeTimelineActionId && !vectorPointerGesture) {
+        activeVectorRuntime.controller.stopTimeline();
+        scheduleMotion();
+      }
+    }
+    wakeFromIdle();
   }
 
   function wakeFromIdle(force = false): void {
@@ -1349,12 +1538,18 @@ async function startBearScene(
     const idleEntering = !isHidden() && activeIdle !== null
       && time - activeIdle.startedAt < idleEnterDuration(activeIdle.kind);
     const interacting = keysMoving || mouseButtonsMoving || handsMoving || sweat !== null
-      || canvasProjections.length > 0 || mouseClickEffects.length > 0;
+      || canvasProjections.length > 0 || mouseClickEffects.length > 0
+      || Boolean(activeVectorRuntime?.controller.isAnimating);
     // Once exit has taken over, an interrupted switch or idle action must
     // not keep the animation loop running after the last exit frame.
+    const exitElapsed = exitStartedAt !== null ? performance.now() - exitStartedAt : 0;
+    if (exitStartedAt !== null && exitElapsed >= exitDuration && !exitConfirmed) {
+      exitConfirmed = true;
+      void tauri?.core.invoke('confirm_pet_exit').catch(console.error);
+    }
     const moving = exitStartedAt !== null
-      ? performance.now() - exitStartedAt < exitMs
-      : !isHidden() && (interacting || idleExit || idleEntering || pendingSleep || characterSwitch || entranceStartedAt !== null);
+      ? exitElapsed < exitDuration
+      : !isHidden() && (interacting || idleExit || idleEntering || pendingSleep || characterSwitch || vectorHandoff || entranceStartedAt !== null);
     if (moving) {
       // Only sleep on a known static pose. Any input can preempt this wait.
       const wait = holdUntil && holdUntil - performance.now();
@@ -1389,7 +1584,7 @@ async function startBearScene(
     updateScene(0, true);
     const idleEntering = !isHidden() && activeIdle !== null
       && performance.now() - activeIdle.startedAt < idleEnterDuration(activeIdle.kind);
-    if ((!isHidden() && (canvasProjections.length || mouseClickEffects.length || idleExit || idleEntering || pendingSleep || characterSwitch || entranceStartedAt !== null))
+    if ((!isHidden() && (canvasProjections.length || mouseClickEffects.length || idleExit || idleEntering || pendingSleep || characterSwitch || vectorHandoff || entranceStartedAt !== null || activeVectorRuntime?.controller.isAnimating))
       || exitStartedAt !== null) {
       scheduleMotion();
     }
@@ -1486,9 +1681,9 @@ async function startBearScene(
     motions.set(key, motion);
     if (projectionEnabled && !fishingFrameVisible && !characterSwitch && entranceStartedAt === null) {
       if (frameBuffer && nativeFrameEnabled) {
-        addCanvasKeyProjection(canvasProjections, key, character, workstation.devicesFacePet, workstation.keyboardLayout);
+        addCanvasKeyProjection(canvasProjections, key, runtimeHost.deviceTheme, workstation.devicesFacePet, workstation.keyboardLayout);
       } else {
-        showKeyProjection(projectionLayer, key, character, workstation.devicesFacePet, workstation.keyboardLayout);
+        showKeyProjection(projectionLayer, key, runtimeHost.deviceTheme, workstation.devicesFacePet, workstation.keyboardLayout);
       }
     }
     updateInput(motion);
@@ -1637,9 +1832,42 @@ async function startBearScene(
       }
       return;
     }
+    if (vectorPointerGesture?.pointerId === event.pointerId && activeVectorRuntime) {
+      const current = vectorPointerGesture;
+      if ((event.buttons & 1) === 0) {
+        finishVectorGesture(true);
+        return;
+      }
+      if (!current.active && movedPastTap(event, current.clientStart)) {
+        window.clearTimeout(current.holdTimer);
+        const drag = actionRegistry.matchPointerGesture(current.area, 'drag');
+        if (!drag) {
+          finishVectorGesture(true);
+          startPetDragging();
+          return;
+        }
+        beginVectorGesture(current, drag);
+      }
+      const pt = scenePoint(event);
+      const scale = activeVectorRuntime.modelScale(runtimeHost.memberId);
+      if (current.active && activeVectorRuntime.controller.updatePointer({
+        dx: (pt.x - current.start.x) / scale,
+        dy: (pt.y - current.start.y) / scale,
+      })) scheduleMotion();
+      return;
+    }
     if (!petWindow && event.target === canvas) {
       const hovered = scenePoint(event);
-      canvas.classList.toggle('head-rub-hover', isOnHead(hovered) || isOnCheek(hovered));
+      const canHover = activeVectorRuntime
+        ? actionRegistry.hasAnyPointerGesture() && Boolean(findHitRegionAt(ctx, hitRegions, {
+            x: hovered.x * canvas.width / scene.width,
+            y: hovered.y * canvas.height / scene.height,
+          }))
+        : actionRegistry.hasAnyPointerGesture() && (
+            (Boolean(actionRegistry.matchPointerGesture('head', 'drag')) && isOnHead(hovered))
+            || (Boolean(actionRegistry.matchPointerGesture('cheek', 'drag')) && isOnCheek(hovered))
+          );
+      canvas.classList.toggle('head-rub-hover', canHover);
     }
     if (nativeMouse) return;
     const next = { x: event.clientX, y: event.clientY };
@@ -1682,21 +1910,20 @@ async function startBearScene(
     return true;
   }
 
-  function hitTestHead(path: Path2D | undefined, point: MousePosition): boolean {
-    if (!headHitArea || !path) return false;
-    ctx.save();
-    ctx.setTransform(headHitArea.transform);
-    const hit = ctx.isPointInPath(path, point.x * canvas.width / scene.width, point.y * canvas.height / scene.height);
-    ctx.restore();
-    return hit;
+  function hitTestRegion(regionId: string, point: MousePosition): boolean {
+    if (!hitRegions.length) return false;
+    return hitTestRegionById(ctx, hitRegions, regionId, {
+      x: point.x * canvas.width / scene.width,
+      y: point.y * canvas.height / scene.height,
+    });
   }
 
   function isOnHead(point: MousePosition): boolean {
-    return hitTestHead(headHitArea?.path, point);
+    return hitTestRegion('head', point);
   }
 
   function isOnCheek(point: MousePosition): boolean {
-    return hitTestHead(headHitArea?.cheek, point);
+    return hitTestRegion('cheek', point);
   }
 
   function stopHeadRub(): boolean {
@@ -1738,6 +1965,43 @@ async function startBearScene(
     return Math.hypot(event.clientX - start.x, event.clientY - start.y) >= windowDragThreshold;
   }
 
+  function beginVectorGesture(gesture: VectorGesture, action: ActionRegistration): void {
+    if (gesture !== vectorPointerGesture || !activeVectorRuntime) return;
+    const controller = activeVectorRuntime.controller;
+    controller.stopTimeline();
+    if (controller.startPointer(action) || controller.startTimeline(action, performance.now())) {
+      gesture.active = action;
+      canvas.classList.add('head-rubbing');
+      scheduleMotion();
+    }
+  }
+
+  function finishVectorGesture(cancelled: boolean, event?: PointerEvent): void {
+    const gesture = vectorPointerGesture;
+    if (!gesture || !activeVectorRuntime) return;
+    window.clearTimeout(gesture.holdTimer);
+    const controller = activeVectorRuntime.controller;
+    const pressedAction = gesture.active;
+    if (!cancelled && !pressedAction && event && !movedPastTap(event, gesture.clientStart)) {
+      const click = actionRegistry.matchPointerGesture(gesture.area, 'click');
+      if (click) {
+        beginVectorGesture(gesture, click);
+        if (controller.isPointerActive) render();
+      }
+    }
+    vectorPointerGesture = null;
+    if (canvas.hasPointerCapture(gesture.pointerId)) canvas.releasePointerCapture(gesture.pointerId);
+    canvas.classList.remove('head-rubbing');
+    if (cancelled) {
+      controller.reset();
+    } else if (controller.isPointerActive) {
+      controller.releasePointer(performance.now());
+    } else if (pressedAction && isTimelineBehavior(pressedAction.behavior) && pressedAction.behavior.loop) {
+      controller.stopTimeline();
+    }
+    scheduleMotion();
+  }
+
   function finishKeyTap(tapped: boolean): void {
     if (!pendingKeyTap) return;
     const { pointerId, key } = pendingKeyTap;
@@ -1762,7 +2026,36 @@ async function startBearScene(
     const key = fishingFrameVisible || characterSwitch || entranceStartedAt !== null
       ? undefined : keyAtPoint(point.x, point.y, workstation.devicesFacePet, workstation.keyboardLayout);
     if (!key) {
-      if (event.isPrimary && event.pointerType === 'mouse' && !activeIdle && !idleExit && isOnCheek(point)) {
+      if (activeVectorRuntime && event.isPrimary && event.pointerType === 'mouse' && actionRegistry.hasAnyPointerGesture()) {
+        const hit = findHitRegionAt(ctx, hitRegions, {
+          x: point.x * canvas.width / scene.width,
+          y: point.y * canvas.height / scene.height,
+        });
+        if (hit && actionRegistry.hasPointerArea(hit.id)) {
+          cadence.input();
+          canvas.setPointerCapture(event.pointerId);
+          const gesture: VectorGesture = {
+            pointerId: event.pointerId, start: point, area: hit.id,
+            clientStart: { x: event.clientX, y: event.clientY },
+          };
+          vectorPointerGesture = gesture;
+          resetPointer();
+          resetMouseButtons();
+          clearMouseClickEffects(80);
+          canvas.classList.remove('head-rub-hover');
+          const hold = actionRegistry.matchPointerGesture(hit.id, 'hold');
+          const drag = actionRegistry.matchPointerGesture(hit.id, 'drag');
+          if (hold) {
+            gesture.holdTimer = window.setTimeout(() => beginVectorGesture(gesture, hold), vectorHoldMs);
+          } else if (drag && !actionRegistry.matchPointerGesture(hit.id, 'click')) {
+            beginVectorGesture(gesture, drag);
+          }
+          return;
+        }
+      }
+      const canPinch = !activeVectorRuntime && Boolean(actionRegistry.matchPointerGesture('cheek', 'drag'));
+      const canRub = !activeVectorRuntime && Boolean(actionRegistry.matchPointerGesture('head', 'drag'));
+      if (event.isPrimary && event.pointerType === 'mouse' && canPinch && !activeIdle && !idleExit && isOnCheek(point)) {
         cadence.input();
         canvas.setPointerCapture(event.pointerId);
         cheekPinchGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
@@ -1775,7 +2068,7 @@ async function startBearScene(
         status.textContent = `正在捏${character}的脸`;
         updateSceneLabel();
         scheduleMotion();
-      } else if (event.isPrimary && event.pointerType === 'mouse' && isOnHead(point)) {
+      } else if (event.isPrimary && event.pointerType === 'mouse' && canRub && isOnHead(point)) {
         cadence.input();
         canvas.setPointerCapture(event.pointerId);
         headRubGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
@@ -1802,6 +2095,9 @@ async function startBearScene(
     }
   });
   const endPointer = (event: PointerEvent) => {
+    if (vectorPointerGesture?.pointerId === event.pointerId) {
+      finishVectorGesture(event.type !== 'pointerup', event);
+    }
     if (cheekPinchGesture?.pointerId === event.pointerId && stopCheekPinch()) scheduleMotion();
     if (headRubGesture?.pointerId === event.pointerId && stopHeadRub()) scheduleMotion();
     if (pendingKeyTap?.pointerId === event.pointerId) {
@@ -1833,7 +2129,7 @@ async function startBearScene(
     if (button === 'middle' && event.target === canvas) event.preventDefault();
     setMouseButton(button, true);
   });
-  window.addEventListener('pointerup', recordActivity);
+  window.addEventListener('pointerup', recordActivity, true);
   window.addEventListener('wheel', recordActivity, { passive: true });
   canvas.addEventListener('lostpointercapture', (event) => {
     const isGesture = cheekPinchGesture?.pointerId === event.pointerId || headRubGesture?.pointerId === event.pointerId || pendingKeyTap?.pointerId === event.pointerId;
@@ -1847,6 +2143,7 @@ async function startBearScene(
   });
 
   function clearInput(cancelGestures: boolean, resetNativeMouse: boolean): void {
+    if (cancelGestures) finishVectorGesture(true);
     // 失焦或进入独占动作时清空输入来源，避免按键一直停在按下的状态。
     inputs.clear();
     motions.clear();
@@ -1876,8 +2173,107 @@ async function startBearScene(
     }
   }
 
+  const activation: ActivationCoordinator = new ActivationCoordinator({
+    isHidden: () => isHidden(),
+    getCurrentRef: () => runtimeHost.ref,
+    getCurrentPackId: () => runtimeHost.packId,
+    async prepareRuntime(selection) {
+      if (selection.packId === runtimeHost.packId) return null;
+      if (selection.packId === BUILTIN_PACK_ID) {
+        const builtinRt = createBuiltinPackRuntime();
+        return builtinRt;
+      }
+      if (!tauri) throw new Error('浏览器演示模式不支持加载外置角色包');
+      const payload = await tauri.core.invoke<ValidatedPackPayload>('load_character_pack', {
+        packId: selection.packId,
+      });
+      const vectorRt = createVectorPackRuntime(payload);
+      try {
+        trialDrawRuntime(vectorRt, selection.memberId);
+      } catch (err) {
+        vectorRt.dispose();
+        throw err;
+      }
+      return vectorRt;
+    },
+    async commitSelection(selection, requestSeq): Promise<CharacterSelectionSnapshot> {
+      if (!tauri) {
+        return { selection, version: activation.version + 1 };
+      }
+      return tauri.core.invoke<CharacterSelectionSnapshot>('set_character_selection', { selection, requestSeq });
+    },
+    applyCommitted(selection, preparedRuntime, version) {
+      endEntrance();
+      finishRestReminder(performance.now());
+      wakeFromIdle(true);
+      finishVectorGesture(true);
+      vectorIdle = undefined;
+      vectorHandoff = null;
+      if (stopHeadRub()) scheduleMotion();
+      if (stopCheekPinch(true)) scheduleMotion();
+      finishKeyTap(false);
+      clearKeyProjections();
+      clearMouseClickEffects();
+      hitRegions = [];
+      canvas.classList.remove('head-rub-hover', 'head-rubbing');
+
+      if (preparedRuntime) {
+        characterSwitch = null;
+        idleExit = null;
+        fishingFrameVisible = false;
+        activeVectorRuntime?.controller.reset();
+        runtimeHost.activateRuntime(preparedRuntime, selection.memberId);
+        activeVectorRuntime = isVectorRuntime(preparedRuntime) ? preparedRuntime : null;
+        actionRegistry.bind(runtimeHost.runtime, runtimeHost.memberId);
+        const legacy = refToLegacyCharacter(selection);
+        if (legacy) {
+          character = legacy;
+          selectedCharacter = legacy;
+        }
+        if (version === startupSelectionVersion && actionRegistry.planEntrance().animate && !isHidden()) {
+          entranceStartedAt = performance.now();
+          scheduleMotion();
+        }
+        updateSceneLabel();
+        render();
+        scheduleIdleTick(performance.now());
+        return;
+      }
+
+      if (selection.packId === BUILTIN_PACK_ID) {
+        const legacy = refToLegacyCharacter(selection);
+        if (legacy) selectCharacter(legacy);
+        return;
+      }
+
+      const from = runtimeHost.memberId;
+      const plan = actionRegistry.planHandoff(from, selection.memberId);
+      syncActiveMember(selection.memberId);
+      if (plan.animate && plan.durationMs > 0) {
+        vectorHandoff = { from, startedAt: performance.now(), duration: plan.durationMs };
+        scheduleMotion();
+      }
+      updateSceneLabel();
+      render();
+      scheduleIdleTick(performance.now());
+    },
+    async fetchSnapshot() {
+      const settings = await tauri!.core.invoke<PetSettings>('get_pet_settings');
+      return {
+        selection: settings.characterSelection ?? legacyCharacterToRef(settings.preferences.character),
+        version: settings.selectionVersion ?? 0,
+      };
+    },
+  }, startupSelectionVersion);
+
   window.addEventListener('blur', () => resetInput());
   if (petWindow) {
+    void petWindow.listen<CharacterActivationRequest>('pet-activate-selection', ({ payload }) => {
+      void activation.request(payload.selection, { requestSeq: payload.requestSeq }).catch(console.error);
+    });
+    void petWindow.listen<CharacterSelectionSnapshot>('pet-character-selection', ({ payload }) => {
+      void activation.reconcileFromBroadcast(payload).catch(console.error);
+    });
     void petWindow.listen<boolean>('pet-input-enabled', ({ payload }) => {
       if (inputEnabled === payload) return;
       inputEnabled = payload;
@@ -1905,7 +2301,6 @@ async function startBearScene(
         setKeyboardLayout(payload.keyboardLayout);
       }
       setProjectionEnabled(payload.keyProjection);
-      selectCharacter(payload.character);
       setRestPreferences(payload.restReminder);
     });
     void petWindow.listen<PassThroughCursor | null>('pet-pass-through-cursor', ({ payload }) => {
@@ -1951,12 +2346,33 @@ async function startBearScene(
         }
       }
     });
-    void petWindow.listen<string>('pet-interact', ({ payload }) => {
-      if (isShortIdle(payload)) triggerInteraction(payload);
+    void petWindow.listen<string | { actionId: string; version: number }>('pet-interact', ({ payload }) => {
+      if (typeof payload === 'string') {
+        if (!activeVectorRuntime && isShortIdle(payload)) triggerInteraction(payload);
+        return;
+      }
+      if (payload.version !== activation.version) return;
+      if (activeVectorRuntime) {
+        if (isHidden() || vectorPointerGesture || vectorHandoff || exitStartedAt !== null) return;
+        const binding = actionRegistry.findMenuAction(payload.actionId);
+        if (!binding) return;
+        const now = performance.now();
+        endEntrance(now);
+        finishRestReminder(now);
+        lastActivityAt = now;
+        vectorIdle = undefined;
+        startVectorAction(binding.action, now);
+      } else if (isShortIdle(payload.actionId)) {
+        triggerInteraction(payload.actionId);
+      }
     });
     void petWindow.listen('pet-exit', () => {
       if (exitStartedAt !== null) return;
-      windowVisible = true;
+      activation.beginExit();
+      const exitPlan = actionRegistry.planExit();
+      exitDuration = exitPlan.durationMs;
+      vectorHandoff = null;
+      activeVectorRuntime?.controller.reset();
       endEntrance();
       finishRestReminder(performance.now());
       wakeFromIdle(true);
@@ -1964,8 +2380,15 @@ async function startBearScene(
       resetInput(true, true);
       clearKeyProjections();
       clearMouseClickEffects();
-      exitStartedAt = performance.now();
       clearRestTimer();
+      exitStartedAt = performance.now();
+      if (!exitPlan.animate) {
+        cancelMotion();
+        ctx.clearRect(0, 0, scene.width, scene.height);
+        runtimeHost.releaseLayers(false);
+        return;
+      }
+      windowVisible = true;
       syncPassThroughHover();
       updateSceneLabel();
       scheduleMotion();
@@ -1978,6 +2401,9 @@ async function startBearScene(
     hiddenLayerTimer = undefined;
     if (isHidden()) {
       cancelMotion();
+      activeVectorRuntime?.controller.reset();
+      vectorIdle = undefined;
+      vectorHandoff = null;
       if (restReminder) {
         const now = performance.now();
         beginIdleExit(now);
@@ -2000,15 +2426,16 @@ async function startBearScene(
       // Drop scratch buffers immediately, but keep the released keyboard
       // warm through a short occlusion. Explicit hide always frees it.
       const transient = adaptive && windowVisible;
-      releaseInteractionLayers(transient);
-      if (transient) hiddenLayerTimer = window.setTimeout(releaseInteractionLayers, 3000);
+      runtimeHost.releaseLayers(transient);
+      if (transient) hiddenLayerTimer = window.setTimeout(() => runtimeHost.releaseLayers(false), 3000);
       return;
     }
     armRestTimer(restDueAt);
+    void activation.flushDeferredOnVisible().catch(console.error);
     // updateIdleScene paints an active idle animation itself.
     if (!activeIdle || exitStartedAt !== null) render();
     updateIdleScene();
-    if (characterSwitch || idleExit || pendingSleep || exitStartedAt !== null) scheduleMotion();
+    if (characterSwitch || vectorHandoff || idleExit || pendingSleep || exitStartedAt !== null) scheduleMotion();
   }
   document.addEventListener('visibilitychange', () => {
     const alreadyShown = nativeReveal && !document.hidden;
@@ -2024,6 +2451,13 @@ async function startBearScene(
     }, { once: true });
   }
   if (adaptive) watchPixelRatio();
+  if (startupSelection && restoreExternal) {
+    const outcome = await activation.request(startupSelection, {
+      skipCommit: true,
+      incomingVersion: startupSelectionVersion,
+    });
+    if (outcome.status === 'failed') console.error(outcome.error);
+  }
   new ResizeObserver(resizeCanvas).observe(canvas);
   window.addEventListener('resize', resizeCanvas);
   restartRestTimer(performance.now());

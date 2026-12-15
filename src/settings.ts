@@ -1,12 +1,18 @@
 import './settings.css';
+import { BUILTIN_PACK_ID, legacyCharacterToRef, refToLegacyCharacter } from './characters/builtin/catalog';
+import { sameCharacterRef } from './characters/catalog';
+import type { CharacterRef, MemberSummary, PackSummary } from './characters/types';
 import {
   defaultRestReminder,
   formatVersion,
   tauri,
   type AutostartState,
+  type CharacterActivationResponse,
+  type CharacterSelectionSnapshot,
   type LinuxInputStatus,
   type MacosInputStatus,
   type ManualCheckResult,
+  type PackError,
   type PetPreferences,
   type PetSettings,
   type PreferenceChange,
@@ -49,6 +55,11 @@ const restReminderOptions = document.querySelector<HTMLFieldSetElement>('#rest-r
 const restReminderMinutes = document.querySelector<HTMLInputElement>('#rest-reminder-minutes')!;
 const restReminderCondition = document.querySelector<HTMLSelectElement>('#rest-reminder-condition')!;
 const restReminderRule = document.querySelector<HTMLParagraphElement>('#rest-reminder-rule')!;
+const characterPacksPanel = document.querySelector<HTMLElement>('#character-packs-panel')!;
+const importPackAction = document.querySelector<HTMLButtonElement>('#import-pack-action')!;
+const switchBuiltinAction = document.querySelector<HTMLButtonElement>('#switch-builtin-action')!;
+const packStatus = document.querySelector<HTMLParagraphElement>('#pack-status')!;
+const characterPackList = document.querySelector<HTMLUListElement>('#character-pack-list')!;
 const linuxInputLabels: Record<LinuxInputStatus, string> = {
   running: 'X11 全局键鼠同步已就绪，可通过桌宠右键菜单暂停。',
   wayland: '当前为 Wayland 会话，仅响应桌宠窗口内的键鼠。要在其他应用输入时同步动作，请注销后在登录界面选择「Ubuntu on Xorg」。窗口置顶和位置恢复也可能受 Wayland 限制。',
@@ -75,6 +86,209 @@ let updateChecking = false;
 let saving = Promise.resolve();
 let savedRestReminder = defaultRestReminder;
 let restReminderRevision = 0;
+let installedPacks: PackSummary[] = [];
+let activeSelection: CharacterRef = legacyCharacterToRef('一二');
+let activeSelectionVersion = 0;
+let packBusy = false;
+
+function showPackStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  if (!message) {
+    packStatus.textContent = '';
+    delete packStatus.dataset.tone;
+    packStatus.hidden = true;
+    return;
+  }
+  packStatus.textContent = message;
+  packStatus.dataset.tone = tone;
+  packStatus.hidden = false;
+}
+
+function formatPackError(error: unknown, fallback: string): string {
+  if (error && typeof error === 'object' && 'message' in error) {
+    const pe = error as Partial<PackError>;
+    const codePart = pe.code ? ` [${pe.code}]` : '';
+    const fieldPart = pe.field ? ` (${pe.field})` : '';
+    return `${pe.message || fallback}${codePart}${fieldPart}`;
+  }
+  if (typeof error === 'string' && error.trim()) return error;
+  return fallback;
+}
+
+function formatCapabilities(members: readonly [MemberSummary, MemberSummary]): string {
+  const triggerLabels: Record<string, string> = {
+    pointer: '手势互动',
+    menu: '右键菜单',
+    idle: '待机',
+    random: '随机',
+    restReminder: '休息提醒',
+    entrance: '入场',
+    exit: '退场',
+  };
+  const found = new Set<string>();
+  let menuCount = 0;
+  for (const m of members) {
+    menuCount += m.menuActions?.length ?? 0;
+    for (const t of m.supportedTriggers ?? []) {
+      found.add(t);
+    }
+  }
+  const tags = ['基础动作（打字/鼠标/静坐/眨眼）'];
+  for (const key of ['pointer', 'menu', 'idle', 'random', 'restReminder', 'entrance', 'exit']) {
+    if (!found.has(key)) continue;
+    if (key === 'menu' && menuCount > 0) tags.push(`右键菜单 (${menuCount})`);
+    else tags.push(triggerLabels[key]);
+  }
+  return tags.join(' · ');
+}
+
+function syncBuiltinRadios(): void {
+  const legacy = refToLegacyCharacter(activeSelection);
+  for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"][name="character"]')) {
+    input.checked = legacy !== undefined && input.value === legacy;
+  }
+  switchBuiltinAction.hidden = activeSelection.packId === BUILTIN_PACK_ID;
+}
+
+function renderCharacterPacks(): void {
+  syncBuiltinRadios();
+  characterPackList.replaceChildren();
+  if (!installedPacks.length) {
+    const empty = document.createElement('li');
+    empty.className = 'pack-empty';
+    empty.textContent = '尚未导入外置角色包，可点击上方「导入 .ybpack」添加本地角色包。';
+    characterPackList.append(empty);
+    return;
+  }
+  for (const pack of installedPacks) {
+    const isPackActive = activeSelection.packId === pack.id;
+    const li = document.createElement('li');
+    li.className = 'pack-card';
+    li.dataset.packId = pack.id;
+    li.dataset.active = String(isPackActive);
+
+    const header = document.createElement('div');
+    header.className = 'pack-card-header';
+    const title = document.createElement('span');
+    title.className = 'pack-card-title';
+    title.textContent = pack.name;
+    title.title = `${pack.name} (${pack.id})`;
+    const meta = document.createElement('span');
+    meta.className = 'pack-card-meta';
+    meta.textContent = `v${pack.version} · ${pack.author}`;
+    meta.title = `${pack.author} · ${pack.id}`;
+    header.append(title, meta);
+
+    const membersRow = document.createElement('div');
+    membersRow.className = 'pack-card-members';
+    for (const member of pack.members) {
+      const ref: CharacterRef = { packId: pack.id, memberId: member.id };
+      const selected = sameCharacterRef(activeSelection, ref);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pack-member-btn';
+      btn.textContent = member.name;
+      btn.title = `${pack.name} / ${member.name} (${member.id})`;
+      btn.setAttribute('aria-pressed', String(selected));
+      btn.disabled = packBusy;
+      btn.addEventListener('click', () => {
+        void activateCharacterSelection(ref);
+      });
+      membersRow.append(btn);
+    }
+
+    const footer = document.createElement('div');
+    footer.className = 'pack-card-footer';
+    const caps = document.createElement('span');
+    caps.className = 'pack-capabilities';
+    caps.textContent = formatCapabilities(pack.members);
+
+    const uninstallBtn = document.createElement('button');
+    uninstallBtn.type = 'button';
+    uninstallBtn.className = 'pack-uninstall-btn';
+    uninstallBtn.textContent = isPackActive ? '使用中' : '卸载';
+    uninstallBtn.disabled = packBusy || isPackActive;
+    uninstallBtn.title = isPackActive ? '请先切回内置角色或其他角色包后再卸载' : `卸载 ${pack.name}`;
+    uninstallBtn.addEventListener('click', () => {
+      void uninstallPack(pack);
+    });
+    footer.append(caps, uninstallBtn);
+
+    li.append(header, membersRow, footer);
+    characterPackList.append(li);
+  }
+}
+
+async function refreshInstalledPacks(): Promise<void> {
+  if (!tauri) return;
+  try {
+    installedPacks = await tauri.core.invoke<PackSummary[]>('list_character_packs');
+    renderCharacterPacks();
+  } catch (error) {
+    showPackStatus(formatPackError(error, '读取已安装角色包失败。'), 'error');
+  }
+}
+
+async function activateCharacterSelection(selection: CharacterRef): Promise<void> {
+  if (!tauri || packBusy) return;
+  packBusy = true;
+  importPackAction.disabled = true;
+  renderCharacterPacks();
+  try {
+    const res = await tauri.core.invoke<CharacterActivationResponse>('request_character_selection', {
+      selection,
+    });
+    if (res.status === 'deferred') {
+      showPackStatus('桌宠当前已隐藏，显示桌宠后生效。', 'info');
+    } else {
+      showPackStatus('正在切换角色…', 'info');
+    }
+  } catch (error) {
+    showPackStatus(formatPackError(error, '切换角色失败。'), 'error');
+  } finally {
+    packBusy = false;
+    importPackAction.disabled = false;
+    renderCharacterPacks();
+  }
+}
+
+async function importPack(): Promise<void> {
+  if (!tauri || packBusy) return;
+  packBusy = true;
+  importPackAction.disabled = true;
+  renderCharacterPacks();
+  try {
+    const pickedPath = await tauri.core.invoke<string | null>('pick_character_pack_file');
+    if (!pickedPath) return;
+    showPackStatus('正在校验并导入角色包…', 'info');
+    const summary = await tauri.core.invoke<PackSummary>('install_character_pack', { path: pickedPath });
+    await refreshInstalledPacks();
+    showPackStatus(`已导入角色包「${summary.name}」，点击下方成员即可启用。`, 'info');
+  } catch (error) {
+    showPackStatus(formatPackError(error, '导入角色包失败。'), 'error');
+  } finally {
+    packBusy = false;
+    importPackAction.disabled = false;
+    renderCharacterPacks();
+  }
+}
+
+async function uninstallPack(pack: PackSummary): Promise<void> {
+  if (!tauri || packBusy) return;
+  packBusy = true;
+  importPackAction.disabled = true;
+  renderCharacterPacks();
+  try {
+    await tauri.core.invoke('uninstall_character_pack', { packId: pack.id });
+    await refreshInstalledPacks();
+    showPackStatus(`已卸载角色包「${pack.name}」。`, 'info');
+  } catch (error) {
+    showPackStatus(formatPackError(error, '卸载角色包失败。'), 'error');
+  } finally {
+    packBusy = false;
+    importPackAction.disabled = false;
+    renderCharacterPacks();
+  }
+}
 
 function isUpdateMode(value: string): value is UpdateMode {
   return value === 'manual' || value === 'auto';
@@ -199,13 +413,18 @@ function showError(message: string, error?: unknown): void {
 
 async function loadSettings(): Promise<void> {
   if (!tauri) {
+    characterPacksPanel.hidden = true;
     showError('请从桌宠打开设置。');
     return;
   }
+  characterPacksPanel.hidden = false;
   try {
     const {
       appVersion,
       preferences,
+      characterSelection,
+      selectionVersion,
+      selectionFallbackReason,
       autostart,
       autostartGameMode: autostartGameModeEnabled,
       gameMode: gameModeEnabled,
@@ -215,7 +434,10 @@ async function loadSettings(): Promise<void> {
     } = await tauri.core.invoke<PetSettings>('get_pet_settings');
     appVersionLabel.textContent = `当前版本 ${formatVersion(appVersion)}`;
     currentGameMode = gameModeEnabled === true;
+    activeSelection = characterSelection ?? legacyCharacterToRef(preferences.character);
+    activeSelectionVersion = selectionVersion ?? 0;
     displayPreferences(preferences, overFullscreen);
+    syncBuiltinRadios();
     displayAutostart(autostart, autostartGameModeEnabled);
     displayMacosInput(macosInput);
     gameMode.hidden = gameModeEnabled === undefined;
@@ -223,6 +445,10 @@ async function loadSettings(): Promise<void> {
     gameModeActive.hidden = gameModeEnabled !== true;
     linuxInputStatus.hidden = linuxInput === undefined;
     linuxInputStatus.textContent = linuxInput === undefined ? '' : linuxInputLabels[linuxInput];
+    if (selectionFallbackReason) {
+      showPackStatus(selectionFallbackReason, 'error');
+    }
+    await refreshInstalledPacks();
     fields.disabled = false;
   } catch (error) {
     showError('读取设置失败。', error);
@@ -394,6 +620,12 @@ for (const { kind, input, output } of ranges) {
 updateCheckAction.addEventListener('click', () => {
   void runUpdateCheck();
 });
+importPackAction.addEventListener('click', () => {
+  void importPack();
+});
+switchBuiltinAction.addEventListener('click', () => {
+  void activateCharacterSelection(legacyCharacterToRef('一二'));
+});
 
 form.addEventListener('submit', (event) => event.preventDefault());
 form.addEventListener('change', (event) => {
@@ -417,6 +649,10 @@ form.addEventListener('change', (event) => {
   }
   const change = preferenceFor(event.target);
   if (!change) return;
+  if (change.kind === 'character') {
+    void activateCharacterSelection(legacyCharacterToRef(change.value));
+    return;
+  }
   saving = saving.then(async () => {
     const ok = await savePreference(change);
     if (ok && change.kind === 'updateMode' && change.value === 'auto') {
@@ -425,10 +661,12 @@ form.addEventListener('change', (event) => {
   });
 });
 
-void tauri?.window.getCurrentWindow().listen<PetPreferences>('pet-preferences', ({ payload }) => {
-  for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"][name="character"]')) {
-    input.checked = input.value === payload.character;
-  }
+void tauri?.window.getCurrentWindow().listen<CharacterSelectionSnapshot>('pet-character-selection', ({ payload }) => {
+  if (payload.version < activeSelectionVersion) return;
+  activeSelectionVersion = payload.version;
+  activeSelection = payload.selection;
+  showPackStatus('');
+  renderCharacterPacks();
 }).catch(console.error);
 
 void loadSettings();

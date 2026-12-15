@@ -2,6 +2,7 @@
 
 use tauri::Manager;
 
+mod character_packs;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod linux_presentation;
@@ -77,6 +78,14 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             desktop::get_pet_settings,
             desktop::set_pet_preference,
+            desktop::request_character_selection,
+            desktop::set_character_selection,
+            desktop::confirm_pet_exit,
+            desktop::pick_character_pack_file,
+            desktop::list_character_packs,
+            desktop::install_character_pack,
+            desktop::uninstall_character_pack,
+            desktop::load_character_pack,
             desktop::set_autostart,
             desktop::open_pet_settings,
             desktop::open_pet_menu,

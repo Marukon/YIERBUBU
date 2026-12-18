@@ -1,3 +1,5 @@
+import { resolveAirPodsMaxColor, type AirPodsMaxColor } from './accessories';
+import { drawAirPodsMaxCups, drawAirPodsMaxHeadband } from './airpodsMax';
 import {
   beginKeyboard, drawKeyboard, finishKeyboard, keyboardCenterX, keyboardLeftAt, referenceKeyPoint,
   releaseKeyboardLayer, type Facing, type Hand, type KeyboardLayout, type KeyPlacement,
@@ -317,7 +319,7 @@ const rubEyes = new Path2D(`
 const rubMouth = new Path2D('M 94 106.8 C 96 104.7 98.5 104.7 100.6 106.7');
 const sweatDrop = new Path2D('M -2.5 -1.8 C -3.1 0.5 -1.8 3.3 0.3 3.3 C 2.5 3.3 3.2 0.8 1.8 -2.3');
 
-function drawBubuEar(ctx: CanvasRenderingContext2D, x: number, tilt: number, y: number): void {
+export function drawBubuEar(ctx: CanvasRenderingContext2D, x: number, tilt: number, y: number): void {
   ctx.fillStyle = ink;
   oval(ctx, x, y, 16, 16.5, tilt);
   ctx.fillStyle = colors.布布.fur;
@@ -402,6 +404,7 @@ function drawHead(
   bothExtended: number, neckLift: number, character: Character, facing: Facing, rub: HeadRubMotion,
   sweat: SweatMotion | null, bodyPaths: readonly Path2D[] | undefined, gather = 0, align = 0,
   deskIdle?: BearIdlePose | null, gazeOffset?: Point, typingTurn?: number,
+  wearingHeadphones = false, headphoneColor?: AirPodsMaxColor | null,
 ): HeadRenderResult {
   const rightReach = right?.reach ?? 0;
   const rightTurn = rightReach * (right?.headTurn ?? 0);
@@ -483,6 +486,9 @@ function drawHead(
   const eatEarL = eatPose ? eatPose.earLift * 2.5 : 0;
   const eatEarR = eatPose ? eatPose.earLift * 1.7 : 0;
   const eatEarTilt = eatPose ? eatPose.earLift * 0.055 : 0;
+  const hpTurn = centered ? 0.5 : faceTurn;
+  const resolvedHpColor = wearingHeadphones ? resolveAirPodsMaxColor(character, headphoneColor) : null;
+  if (resolvedHpColor) drawAirPodsMaxHeadband(ctx, resolvedHpColor, 0, hpTurn);
   if (turnedHead?.bubuEars) {
     const { leftEar, rightEar, leftTilt, rightTilt } = turnedHead.bubuEars;
     drawBubuEar(ctx, leftEar.x, leftTilt, leftEar.y);
@@ -632,6 +638,7 @@ function drawHead(
     }
     ctx.restore();
   }
+  if (resolvedHpColor) drawAirPodsMaxCups(ctx, resolvedHpColor, 0, true, hpTurn);
   if (sweat && sweat.opacity > 0) drawSweat(ctx, sweat);
   if (phone && phone.sweatOpacity > 0.01) drawPhoneSweat(ctx, phone.sweatBeat, phone.sweatOpacity);
   const shockAlpha = phone?.shockAlpha ?? sleep?.shockAlpha ?? 0;
@@ -1030,6 +1037,7 @@ export function drawBearScene(
   workstation: Workstation, character: Character, facing: Facing, rub: HeadRubMotion,
   sweat: SweatMotion | null, chair?: ChairMotion, workstationOpacity = 1, deskIdle?: BearIdlePose | null,
   characterOnly = false, gazeOffset?: Point, typingOffset?: Point, cleanFrame = false,
+  wearingHeadphones = false, headphoneColor?: AirPodsMaxColor | null,
 ): HeadHitArea {
   const { mouse } = workstation;
   const seatBlend = chair?.seatBlend ?? 0;
@@ -1258,7 +1266,7 @@ export function drawBearScene(
   }
   // 肩膀探向前排时，头只跟进一部分，留出键帽上方的视线。
   const head = drawHead(ctx, left, right, bothExtended, neckLift + typingShiftY * 0.55, character, headFacing, rub, sweat, bodyPaths,
-    chair?.swivel ?? 0, chair?.headAlign, deskIdle, gazeOffset, typingTurn);
+    chair?.swivel ?? 0, chair?.headAlign, deskIdle, gazeOffset, typingTurn, wearingHeadphones, headphoneColor);
   ctx.restore();
   if (nosePick) {
     ctx.save();
@@ -1276,7 +1284,7 @@ export function drawBearScene(
   } else if (tea) {
     drawTeaMugAndArms(ctx, character, tea, bearToScene);
   } else if (boba) {
-    drawBobaCupAndArms(ctx, character, boba, head.transform, bearToScene);
+    drawBobaCupAndArms(ctx, character, boba, head.transform, bearToScene, wearingHeadphones);
   } else if (noodle) {
     drawNoodleCupAndArms(ctx, character, noodle, head.transform, bearToScene);
   } else if (drumstick) {

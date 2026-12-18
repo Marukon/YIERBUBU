@@ -50,6 +50,10 @@ import {
   drawRestReminderButton, drawRestReminderTitle, positionRestReminderButton, restReminderButtonDelayMs,
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
+import {
+  BUILTIN_AIRPODS_MAX_ID, accessoryStorageKey, isAirPodsMaxColor, type AirPodsMaxColor, type SavedAccessoryState,
+} from './accessories';
+import { actionRequiresHeadphonesOff, HeadphoneController } from './headphoneState';
 
 // 按键进度从 0 到 1。重敲时只需抬到接触点上方，不必整只爪子收回。
 const contactProgress = 0.75;
@@ -191,9 +195,11 @@ function randomShortIdleDelay(): number {
   return shortIdleMinMs + Math.random() * (shortIdleMaxMs - shortIdleMinMs);
 }
 
+// Manual actions ignore input. Locked actions also defer menu actions and handoffs.
+type InteractionMode = 'normal' | 'manual' | 'locked';
 type IdleExit =
   | { kind: 'fishing'; at: number; elapsedMs: number }
-  | { kind: 'desk'; at: number; from: DeskIdlePose; manual?: boolean };
+  | { kind: 'desk'; at: number; from: DeskIdlePose; mode: InteractionMode };
 
 const idleDescriptions: Record<IdleKind, string> = {
   fishing: '正在摸鱼',
@@ -204,13 +210,15 @@ const idleDescriptions: Record<IdleKind, string> = {
   drumstick: '正在吃鸡腿',
   cheekRub: '正在揉脸',
   stretch: '正在伸懒腰',
+  headStack: '正在和伙伴玩叠叠乐',
   whistle: '正在吹口哨',
   makeup: '正在补妆',
   nosePick: '正在抠鼻屎',
   sleep: '正在打瞌睡',
 };
 
-function idleEnterDuration(kind: IdleKind): number {
+function idleEnterDuration(kind: IdleKind, character: Character): number {
+  if (kind === 'headStack') return stackStartMs(character);
   return kind === 'fishing' ? fishingEnterMs : deskIdleEnterMs[kind];
 }
 
@@ -306,6 +314,11 @@ async function startBearScene(
   let passThroughHovered = false;
   let lastHoverCheckAt = -Infinity;
   let exitStartedAt: number | null = null;
+  let pendingExit = false;
+  const headphones = new HeadphoneController();
+  let startupHeadphones = false;
+  let startupHeadphoneColor: AirPodsMaxColor | null = null;
+  let accessoryStates: Record<string, SavedAccessoryState> = {};
   let nativeFrameEnabled = true;
   let nativeFrameVisible = false;
   let nativeFrameTimer: number | undefined;
@@ -457,6 +470,10 @@ async function startBearScene(
         startupSelectionVersion = settings.selectionVersion ?? 1;
       }
       projectionEnabled = settings.preferences.keyProjection;
+      accessoryStates = { ...(settings.preferences.accessories ?? {}) };
+      const savedHp = accessoryStates[accessoryStorageKey('builtin', '', BUILTIN_AIRPODS_MAX_ID)];
+      startupHeadphones = savedHp ? Boolean(savedHp.enabled) : Boolean(settings.preferences.headphones);
+      startupHeadphoneColor = savedHp && isAirPodsMaxColor(savedHp.variant) ? savedHp.variant : null;
       restPreferences = settings.preferences.restReminder ?? defaultRestReminder;
       workstation.devicesFacePet = settings.preferences.devicesFacePet;
       passThroughCursor = settings.passThroughCursor ?? null;
@@ -543,8 +560,10 @@ async function startBearScene(
   let lastKeyPressAt = -Infinity;
   let sweat: { startedAt: number; lastPressAt: number } | null = null;
   let lastActivityAt = performance.now();
-  let activeIdle: { kind: IdleKind; startedAt: number; manual?: boolean } | null = null;
+  let activeIdle: { kind: IdleKind; startedAt: number; mode: InteractionMode } | null = null;
   let idleExit: IdleExit | null = null;
+  let queuedInteraction: string | null = null;
+  let queuedVectorMember: string | null = null;
   let pendingSleep = false;
   let lastLongIdle: LongIdleKind | null = null;
   let lastShortIdleEndedAt = -Infinity;
@@ -650,9 +669,15 @@ async function startBearScene(
       return false;
     }
     if (now < restDueAt || characterSwitch || selectedCharacter !== character || idleExit
-      || isManualInteractionActive() || headRubGesture || cheekPinchGesture || pendingKeyTap) return false;
+      || interactionMode() !== 'normal' || headphones.isTransitioning() || pendingExit
+      || headRubGesture || cheekPinchGesture || pendingKeyTap) return false;
     if (activeIdle) {
       beginIdleExit(now);
+    } else if (headphones.requestTakeOffFor({ kind: 'restReminder' }, now)) {
+      stopHeadRub();
+      stopCheekPinch(true);
+      clearInput(true, true);
+      updateSceneLabel();
     } else {
       restDueAt = Infinity;
       restReminder = { phase: 'rubbing', respondBy: null };
@@ -834,7 +859,13 @@ async function startBearScene(
   }
 
   function startIdle(kind: IdleKind, now: number, manual = false): void {
-    activeIdle = manual ? { kind, startedAt: now, manual: true } : { kind, startedAt: now };
+    const locked = !restReminder && isShortIdle(kind) && requiresCompletion(actionRegistry.getAction(kind));
+    // 不可打断的随机动作会屏蔽松键事件，先清空此前按住的键和鼠标。
+    if (locked && !manual) {
+      stopCheekPinch(true);
+      clearInput(true, true);
+    }
+    activeIdle = { kind, startedAt: now, mode: locked ? 'locked' : manual ? 'manual' : 'normal' };
     if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
       restartRestTimer(now);
     }
@@ -845,16 +876,15 @@ async function startBearScene(
     status.textContent = restReminder?.phase === 'rubbing' ? restReminderAnnouncement : `${character}${idleDescriptions[kind]}`;
   }
 
-  function beginIdleExit(now: number, queueSleep = false, keepManual = true): void {
+  function beginIdleExit(now: number, queueSleep = false, keepMode = true): void {
     if (!activeIdle) return;
     const elapsedMs = now - activeIdle.startedAt;
-    const manual = keepManual && Boolean(activeIdle.manual);
     if (isShortIdle(activeIdle.kind)) lastShortIdleEndedAt = now;
     if (activeIdle.kind === 'fishing') {
       idleExit = { kind: 'fishing', at: now, elapsedMs };
     } else {
       const from = deskIdlePoseAt(activeIdle.kind, elapsedMs, character);
-      idleExit = from ? { kind: 'desk', at: now, from, ...(manual ? { manual: true } : {}) } : null;
+      idleExit = from ? { kind: 'desk', at: now, from, mode: keepMode ? activeIdle.mode : 'normal' } : null;
     }
     const previousText = `${character}${idleDescriptions[activeIdle.kind]}`;
     activeIdle = null;
@@ -911,9 +941,10 @@ async function startBearScene(
         armIdleTimer(now, action.nextFrameIn(elapsed));
         return;
       }
-      const enterMs = deskIdleEnterMs[activeIdle.kind];
+      const enterMs = idleEnterDuration(activeIdle.kind, character);
       if (elapsed < enterMs) scheduleMotion();
-      const wait = elapsed < enterMs ? enterMs - elapsed : interval;
+      const wait = elapsed < enterMs ? enterMs - elapsed
+        : activeIdle.kind === 'headStack' ? headStackNextBeatIn(character, elapsed) : interval;
       armIdleTimer(now, Math.min(wait, remaining));
       return;
     }
@@ -926,7 +957,7 @@ async function startBearScene(
     }
 
     const elapsed = now - activeIdle.startedAt;
-    const enterMs = idleEnterDuration(activeIdle.kind);
+    const enterMs = idleEnterDuration(activeIdle.kind, character);
     if (elapsed < enterMs) scheduleMotion();
     const wait = elapsed < enterMs
       ? enterMs - elapsed
@@ -938,7 +969,7 @@ async function startBearScene(
 
   function render(): void {
     // Settings and resize events can still arrive after the caches are released.
-    if (isHidden() && exitStartedAt === null) return;
+    if (isHidden() && exitStartedAt === null && !pendingExit) return;
     drawFrame();
     syncPassThroughHover();
     if (frameBuffer) {
@@ -1069,14 +1100,42 @@ async function startBearScene(
     };
     let fishing = fishingMotionAt(now);
     let deskIdle = currentDeskIdleAt(now);
-    if (advanceRestReminder(now)) {
+    // 退场结束后先执行最后一次点播，避免在两个动作之间戴回耳机。
+    if (queuedInteraction && isShortIdle(queuedInteraction) && !activeIdle && !idleExit) {
+      const kind = queuedInteraction;
+      queuedInteraction = null;
+      lastActivityAt = now;
+      if (requestStartIdle(kind, now, true)) {
+        scheduleIdleTick(now);
+        deskIdle = currentDeskIdleAt(now);
+      }
+    }
+    if (!headphones.isTransitioning() && advanceRestReminder(now)) {
       fishing = fishingMotionAt(now);
       deskIdle = currentDeskIdleAt(now);
     }
-    if (!fishing && !deskIdle && !activeIdle && pendingSleep && !characterSwitch && !isHidden()) {
-      startIdle('sleep', now);
-      deskIdle = currentDeskIdleAt(now);
-      scheduleIdleTick(now);
+    if (!headphones.isTransitioning() && !fishing && !deskIdle && !activeIdle
+      && pendingSleep && !characterSwitch && !isHidden()) {
+      if (requestStartIdle('sleep', now, false)) {
+        deskIdle = currentDeskIdleAt(now);
+        scheduleIdleTick(now);
+      }
+    }
+    if (deskIdle?.kind === 'headStack' && deskIdle.pose.swatMs >= headphoneFlightMs && headphones.isVisiblyWorn()) {
+      // 耳机被键盘完全遮住，退场结束再按当前偏好戴回。
+      headphones.resetToOff();
+    }
+    // Resolve idle exits and queued actions before applying deferred headphone preferences.
+    // This may be the last scheduled frame after waking from a long idle.
+    if (headphones.onBlockerFinished(now, isHeadphonePutOnBlocked())) {
+      clearInput(true, true);
+      updateSceneLabel();
+      scheduleMotion();
+    }
+    if (headphones.isTransitioning()) {
+      fishingFrameVisible = false;
+      hitRegions = runtimeHost.draw(ctx, buildFrame());
+      return;
     }
     const amount = isFishingVisible(fishing) ? fishing.amount : 0;
     const facing = gazeKey ? keyPosition(gazeKey, workstation.devicesFacePet).facing : 'left';
@@ -1155,8 +1214,12 @@ async function startBearScene(
     const label = exitStartedAt !== null ? `${character}正在蹬桌下班`
       : entranceStartedAt !== null ? `${character}正在从键盘后粗现`
       : characterSwitch ? `${character}正在交接给${characterSwitch.to}`
+      : headphones.phase === 'puttingOn' ? `${character}正在戴上耳机`
+      : headphones.phase === 'takingOff' ? `${character}正在摘下耳机`
       : cheekPinchGesture ? `${character}正在被捏脸`
-      : activeIdle === null ? `${character}坐在键盘和鼠标前` : `${character}${idleDescriptions[activeIdle.kind]}`;
+      : activeIdle === null
+        ? (headphones.isVisiblyWorn() ? `${character}戴着耳机坐在键盘和鼠标前` : `${character}坐在键盘和鼠标前`)
+        : `${character}${idleDescriptions[activeIdle.kind]}`;
     canvas.setAttribute('aria-label', label);
   }
 
@@ -1196,11 +1259,122 @@ async function startBearScene(
     }
   }
 
+  function isHeadphonePutOnBlocked(): boolean {
+    return (
+      isHidden()
+      || exitStartedAt !== null
+      || pendingExit
+      || entranceStartedAt !== null
+      || activeVectorRuntime !== null
+      || characterSwitch !== null
+      || selectedCharacter !== character
+      || restReminder !== null
+      || pendingSleep
+      || activeIdle !== null
+      || idleExit !== null
+      || headRubGesture !== null
+      || cheekPinchGesture !== null
+      || cheekPinch.amount > 0
+    );
+  }
+
+  function isInteractionBlocked(): boolean {
+    return interactionMode() !== 'normal' || headphones.isTransitioning() || pendingExit;
+  }
+
+  function beginExitAnimation(now: number): void {
+    pendingExit = false;
+    exitStartedAt = now;
+    windowVisible = true;
+    syncPassThroughHover();
+    updateSceneLabel();
+    scheduleMotion();
+  }
+
+  function requestStartIdle(kind: IdleKind, now: number, manual = false): boolean {
+    if (actionRequiresHeadphonesOff(kind)
+      && headphones.requestTakeOffFor({ kind: 'idle', idleKind: kind, manual }, now)) {
+      stopHeadRub();
+      stopCheekPinch(true);
+      clearInput(true, true);
+      updateSceneLabel();
+      scheduleMotion();
+      return false;
+    }
+    startIdle(kind, now, manual);
+    return true;
+  }
+
+  function applyAccessoryPreferences(prefs: PetPreferences): void {
+    accessoryStates = { ...(prefs.accessories ?? {}) };
+    const savedHp = accessoryStates[accessoryStorageKey('builtin', '', BUILTIN_AIRPODS_MAX_ID)];
+    const hpEnabled = savedHp ? Boolean(savedHp.enabled) : Boolean(prefs.headphones);
+    const hpColor = savedHp && isAirPodsMaxColor(savedHp.variant) ? savedHp.variant : null;
+    const colorChanged = headphones.configuredColor !== hpColor;
+    headphones.setConfiguredColor(hpColor);
+    if (hpEnabled !== headphones.desired) {
+      setHeadphonesEnabled(hpEnabled);
+    } else if (colorChanged || activeVectorRuntime) {
+      render();
+    }
+  }
+
+  function setHeadphonesEnabled(enabled: boolean): void {
+    const now = performance.now();
+    // 独占动作结束后统一应用最新偏好，避免摘戴耳机抢占动画。
+    if (activeVectorRuntime || interactionMode() === 'locked') {
+      headphones.desired = enabled;
+      headphones.pausedForBlocker = enabled;
+      return;
+    }
+    if (exitStartedAt !== null || pendingExit) {
+      headphones.desired = enabled;
+      return;
+    }
+    if (activeIdle && !restReminder && !actionRequiresHeadphonesOff(activeIdle.kind)) {
+      activeIdle = null;
+      idleExit = null;
+    }
+    const blockedNow = isHeadphonePutOnBlocked();
+    if (!blockedNow) {
+      stopHeadRub();
+      stopCheekPinch(true);
+      resetInput(true, true);
+    }
+    headphones.setDesired(enabled, now, blockedNow);
+    updateSceneLabel();
+    render();
+    scheduleMotion();
+  }
+
+  function advanceHeadphones(now: number): void {
+    if (activeVectorRuntime) return;
+    const { readyAction, changed } = headphones.advance(now);
+    if (changed) updateSceneLabel();
+    if (readyAction?.kind === 'exit') {
+      beginExitAnimation(now);
+      return;
+    }
+    // Character switches and rest reminders use the latest state in drawFrame.
+    if (readyAction?.kind !== 'idle' || isHidden() || exitStartedAt !== null || pendingExit
+      || characterSwitch || selectedCharacter !== character || restReminder) return;
+    if (readyAction.manual) {
+      stopCheekPinch(true);
+      // resetInput would synchronously render again before startIdle establishes the blocker.
+      clearInput(true, true);
+      idleExit = null;
+      lastActivityAt = now;
+    }
+    startIdle(readyAction.idleKind, now, readyAction.manual);
+    scheduleIdleTick(now);
+    scheduleMotion();
+  }
+
   function updateIdleScene(): void {
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null) return;
+    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || pendingExit) return;
 
     const now = performance.now();
     if (activeVectorRuntime) {
@@ -1244,8 +1418,9 @@ async function startBearScene(
     scheduleIdleTick(now);
   }
 
-  function isManualInteractionActive(): boolean {
-    return Boolean(activeIdle?.manual || (idleExit?.kind === 'desk' && idleExit.manual));
+  function interactionMode(): InteractionMode {
+    if (activeVectorRuntime) return activeVectorRuntime.controller.isTimelineLocked ? 'locked' : 'normal';
+    return activeIdle?.mode ?? (idleExit?.kind === 'desk' ? idleExit.mode : 'normal');
   }
 
   function triggerInteraction(kind: ShortIdleKind): void {
@@ -1254,13 +1429,23 @@ async function startBearScene(
     const now = performance.now();
     endEntrance(now);
     finishRestReminder(now);
-    stopCheekPinch(true);
-    resetInput(true, true);
-    idleExit = null;
     lastActivityAt = now;
-    startIdle(kind, now, true);
+    if (activeVectorRuntime) {
+      vectorIdle = undefined;
+      startVectorAction(binding.action, now, 'menu');
+      return;
+    }
+    if (!isShortIdle(kind)) return;
+    stopHeadRub();
+    stopCheekPinch(true);
+    clearInput(true, true);
+    if (!actionRequiresHeadphonesOff(kind)) headphones.cancelPendingIdle(now);
+    activeIdle = null;
+    idleExit = null;
+    if (requestStartIdle(kind, now, true)) {
+      scheduleIdleTick(now);
+    }
     render();
-    scheduleIdleTick(now);
     scheduleMotion();
   }
 
@@ -1276,10 +1461,19 @@ async function startBearScene(
     wakeFromIdle();
   }
 
-  function wakeFromIdle(force = false): void {
+  function wakeFromIdle(reason: 'input' | 'handoff' | 'cancel' = 'input'): void {
     const now = performance.now();
     lastActivityAt = now;
-    if (!force && isManualInteractionActive()) return;
+    if (reason === 'input' && headphones.cancelAutoPending(now)) {
+      updateSceneLabel();
+      scheduleMotion();
+    }
+    if (reason === 'input' && interactionMode() !== 'normal') return;
+    if (reason !== 'input') {
+      queuedInteraction = null;
+      queuedVectorMember = null;
+    }
+    if (reason === 'handoff' && interactionMode() === 'locked') return;
     pendingSleep = false;
     if (activeIdle !== null) {
       beginIdleExit(now, false, false);
@@ -1296,7 +1490,7 @@ async function startBearScene(
     if (selectedCharacter === next) return;
     endEntrance();
     finishRestReminder(performance.now());
-    wakeFromIdle(true);
+    wakeFromIdle('handoff');
     if (stopHeadRub()) scheduleMotion();
     if (stopCheekPinch(true)) scheduleMotion();
     finishKeyTap(false);
@@ -1305,7 +1499,7 @@ async function startBearScene(
     clearKeyProjections();
     clearMouseClickEffects();
     render();
-    if (characterSwitch) scheduleMotion();
+    if (characterSwitch || headphones.isTransitioning()) scheduleMotion();
   }
 
   function resizeCanvas(): void {
@@ -1511,7 +1705,7 @@ async function startBearScene(
 
   function animate(time: number): void {
     frameId = null;
-    if (isHidden() && exitStartedAt === null) {
+    if (isHidden() && exitStartedAt === null && !pendingExit) {
       previousTime = 0;
       return;
     }
@@ -1536,7 +1730,7 @@ async function startBearScene(
 
     const handsMoving = updateScene(seconds);
     const idleEntering = !isHidden() && activeIdle !== null
-      && time - activeIdle.startedAt < idleEnterDuration(activeIdle.kind);
+      && time - activeIdle.startedAt < idleEnterDuration(activeIdle.kind, character);
     const interacting = keysMoving || mouseButtonsMoving || handsMoving || sweat !== null
       || canvasProjections.length > 0 || mouseClickEffects.length > 0
       || Boolean(activeVectorRuntime?.controller.isAnimating);
@@ -1564,9 +1758,11 @@ async function startBearScene(
       }
     } else {
       previousTime = 0;
-      if (exitStartedAt === null && !isHidden()) {
+      if (exitStartedAt === null && !pendingExit && !isHidden()) {
         scheduleTypingIdle();
-        if (!activeIdle && !idleExit && !pendingSleep) scheduleIdleTick(performance.now());
+        if (!activeIdle && !idleExit && !pendingSleep && !headphones.isTransitioning()) {
+          scheduleIdleTick(performance.now());
+        }
       }
     }
   }
@@ -1591,7 +1787,7 @@ async function startBearScene(
   }
 
   function scheduleMotion(): void {
-    if (isHidden() && exitStartedAt === null) return;
+    if (isHidden() && exitStartedAt === null && !pendingExit) return;
     if (heldFrameTimer !== undefined) cancelMotion();
     if (frameId === null) {
       if (previousTime === 0) cadence.reset();
@@ -1704,9 +1900,9 @@ async function startBearScene(
   }
 
   window.addEventListener('keydown', (event) => {
-    if (!inputEnabled || exitStartedAt !== null) return;
+    if (!inputEnabled || exitStartedAt !== null || pendingExit) return;
     recordActivity();
-    if (isManualInteractionActive()) return;
+    if (isInteractionBlocked()) return;
     if (event.target instanceof Element && header.contains(event.target)
       && (event.code === 'Space' || event.code === 'Enter' || event.code.startsWith('Arrow'))) return;
     const key = keyForCode(event.code, workstation.keyboardLayout);
@@ -1799,7 +1995,7 @@ async function startBearScene(
       return;
     }
     recordActivity();
-    if (isManualInteractionActive()) return;
+    if (isInteractionBlocked()) return;
     if (gesture) {
       if ((event.buttons & 1) === 0) {
         const stopped = gesture === cheekPinchGesture ? stopCheekPinch() : stopHeadRub();
@@ -2017,8 +2213,8 @@ async function startBearScene(
   if (!petWindow) canvas.addEventListener('pointerleave', () => canvas.classList.remove('head-rub-hover'));
 
   canvas.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null) return;
-    if (!inputEnabled || isManualInteractionActive()) {
+    if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null || pendingExit) return;
+    if (!inputEnabled || isInteractionBlocked()) {
       if (event.isPrimary) startPetDragging();
       return;
     }
@@ -2120,7 +2316,7 @@ async function startBearScene(
   window.addEventListener('pointercancel', endPointer);
   window.addEventListener('pointerdown', (event) => {
     recordActivity();
-    if (nativeMouse || event.pointerType !== 'mouse' || !inputEnabled || exitStartedAt !== null || isManualInteractionActive()) return;
+    if (nativeMouse || event.pointerType !== 'mouse' || !inputEnabled || exitStartedAt !== null || interactionMode() !== 'normal') return;
     if (event.target instanceof Element && header.contains(event.target)) return;
     if (cheekPinchGesture || headRubGesture || pendingKeyTap || inputs.has(`pointer:${event.pointerId}`)) return;
     if (petWindow && event.button === 0 && event.target === canvas) return;
@@ -2323,18 +2519,22 @@ async function startBearScene(
       });
     }
     void petWindow.listen<PetAction>('pet-input', ({ payload }) => {
-      if (payload.kind === 'reset') nativeMouse = false;
-      if (!inputEnabled || isHidden() || exitStartedAt !== null) return;
-      if (payload.kind !== 'reset') recordActivity();
-      if (isManualInteractionActive()) return;
+      if (payload.kind === 'reset') {
+        nativeMouse = false;
+        if (!inputEnabled || exitStartedAt !== null || pendingExit) return;
+        if (isHidden() || isInteractionBlocked()) clearInput(true, true);
+        else resetInput(true, true);
+        return;
+      }
+      if (!inputEnabled || isHidden() || exitStartedAt !== null || pendingExit) return;
+      recordActivity();
+      if (isInteractionBlocked()) return;
       if (payload.kind === 'mouse') {
         nativeMouse = true;
         moveMouse(payload.dx, payload.dy);
       } else if (payload.kind === 'mouseButton') {
         nativeMouse = true;
         setMouseButton(payload.button, payload.down);
-      } else if (payload.kind === 'reset') {
-        resetInput(true, true);
       } else if (payload.kind === 'key' || payload.kind === 'backgroundKey') {
         const source = `background:${payload.code}`;
         if (!payload.down) {
@@ -2400,6 +2600,7 @@ async function startBearScene(
     window.clearTimeout(hiddenLayerTimer);
     hiddenLayerTimer = undefined;
     if (isHidden()) {
+      if (pendingExit || exitStartedAt !== null) return;
       cancelMotion();
       activeVectorRuntime?.controller.reset();
       vectorIdle = undefined;
@@ -2463,6 +2664,6 @@ async function startBearScene(
   restartRestTimer(performance.now());
   updateSceneLabel();
   resizeCanvas();
-  if (entranceStartedAt !== null) scheduleMotion();
+  if (entranceStartedAt !== null || headphones.isTransitioning()) scheduleMotion();
   updateIdleScene();
 }

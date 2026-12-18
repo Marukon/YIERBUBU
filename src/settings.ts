@@ -3,6 +3,15 @@ import { BUILTIN_PACK_ID, legacyCharacterToRef, refToLegacyCharacter } from './c
 import { sameCharacterRef } from './characters/catalog';
 import type { CharacterRef, MemberSummary, PackSummary } from './characters/types';
 import {
+  BUILTIN_AIRPODS_MAX_ID,
+  accessoryStorageKey,
+  builtinAccessoriesFor,
+  type SavedAccessoryState,
+} from './accessories';
+import { BUILTIN_PACK_ID, legacyCharacterToRef, refToLegacyCharacter } from './characters/builtin/catalog';
+import { sameCharacterRef } from './characters/catalog';
+import type { AccessorySummary, CharacterRef, MemberSummary, PackSummary } from './characters/types';
+import {
   defaultRestReminder,
   formatVersion,
   tauri,
@@ -391,7 +400,12 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
   updateModeSelect.value = isUpdateMode(preferences.updateMode) ? preferences.updateMode : 'manual';
   macosOverFullscreen.hidden = overFullscreen === undefined;
   for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')) {
-    if (input === autostartInput || input === autostartGameModeInput || input === restReminderEnabled) {
+    if (
+      input === autostartInput
+      || input === autostartGameModeInput
+      || input === restReminderEnabled
+      || input.closest('#appearance-accessories')
+    ) {
       continue;
     }
     if (input.name === 'overFullscreen') {
@@ -401,6 +415,9 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
     const value = preferences[input.name as keyof PetPreferences];
     input.checked = input.type === 'radio' ? input.value === String(value) : value === true;
   }
+  savedLegacyHeadphones = preferences.headphones === true;
+  savedAccessories = { ...(preferences.accessories ?? {}) };
+  renderAppearanceAccessories();
   savedRestReminder = preferences.restReminder ?? defaultRestReminder;
   displayRestReminder(savedRestReminder);
 }

@@ -425,6 +425,29 @@ h2 {
   font-size: 14px;
 }
 
+.accessory-block {
+  border-top: 1px solid #f0e4dd;
+}
+
+.accessory-options {
+  margin-bottom: 8px;
+}
+
+.accessory-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.accessory-swatch {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 1px solid #432c2544;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
 #autostart-status:empty {
   margin: 0;
 }

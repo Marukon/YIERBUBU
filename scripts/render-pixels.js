@@ -1,5 +1,7 @@
 // Loaded by check-rendering.sh alongside the reference and current bundles.
 window.addEventListener('load', () => {
+  let roundedFrames = 0;
+  let roundedKeyboardFrames = 0;
   let frames = 0;
   let standalone = 0;
   let nextTimer = 0;
@@ -29,7 +31,7 @@ window.addEventListener('load', () => {
     });
 
     if (pair[0].keys.length !== pair[1].keys.length) throw new Error('Keyboard layout changed');
-    function check(label, draw, top = 0) {
+    function check(label, draw, { keyboard = false, top = 0 } = {}) {
       const [expected, actual] = pair.map(({ lib, ctx, keys }) => {
         ctx.clearRect(0, 0, 600, 500);
         draw(lib, ctx, keys);
@@ -37,13 +39,45 @@ window.addEventListener('load', () => {
       });
       for (let i = 0; i < actual.length; i++) {
         if (actual[i] === expected[i]) continue;
+        // Scan the rest of the frame only after the first mismatch.
+        let changed = 0, alphaChanged = 0, overOneRGB = 0;
+        let minX = width, minY = height, maxX = -1, maxY = -1;
+        const maxDeltaRGBA = [0, 0, 0, 0];
+        const a = new Uint8Array(expected.buffer);
+        const b = new Uint8Array(actual.buffer);
+        for (let j = i; j < actual.length; j++) {
+          if (actual[j] === expected[j]) continue;
+          changed++;
+          const x = j % width;
+          const y = top + Math.floor(j / width);
+          minX = Math.min(minX, x);
+          minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x);
+          maxY = Math.max(maxY, y);
+          let rgb = 0;
+          for (let c = 0; c < 4; c++) {
+            const delta = Math.abs(a[4 * j + c] - b[4 * j + c]);
+            maxDeltaRGBA[c] = Math.max(maxDeltaRGBA[c], delta);
+            if (c < 3) rgb = Math.max(rgb, delta);
+            else if (delta) alphaChanged++;
+          }
+          if (rgb > 1) overOneRGB++;
+        }
+        // WKWebView can round a single antialiased pixel by 1 RGB level when
+        // compositing cached layers (both scene and keyboard-only draws).
+        if (changed === 1 && alphaChanged === 0 && overOneRGB === 0) {
+          roundedFrames++;
+          if (keyboard) roundedKeyboardFrames++;
+          break;
+        }
         throw new Error(JSON.stringify({
+          changed, alphaChanged, overOneRGB, maxDeltaRGBA, boundsInclusive: [minX, minY, maxX, maxY],
           width, character, layout, reverse, label, x: i % width, y: top + Math.floor(i / width),
           expected: expected[i].toString(16), actual: actual[i].toString(16),
         }));
       }
       frames++;
-      if (top) standalone++;
+      if (keyboard) standalone++;
     }
 
     function presses(keys, i) {
@@ -61,7 +95,7 @@ window.addEventListener('load', () => {
       check(pair[0].keys[i]?.code ?? 'release', (lib, ctx, keys) => {
         const depths = presses(keys, i);
         lib.paintKeys(ctx, depths, character, reverse, layout);
-      }, Math.floor(height * .6));
+      }, { keyboard: true, top: Math.floor(height * .6) });
     }
     release();
     // Also exercise the opaque patches on the live, cleared scene. These
@@ -145,10 +179,10 @@ window.addEventListener('load', () => {
       }
       current.releaseInteractionLayers(true);
       if (current.scratchPixels() || !current.basePixels()) throw new Error('Incorrect transient cache state');
-      check('resume after brief occlusion', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout));
+      check('resume after brief occlusion', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout), { keyboard: true });
       current.releaseInteractionLayers();
       if (current.scratchPixels() || current.basePixels()) throw new Error('Keyboard cache survived hide');
-      check('resume after hide', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout));
+      check('resume after hide', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout), { keyboard: true });
 
       const to = character === '一二' ? '布布' : '一二';
       const swap = (lib, ctx, t) => lib.drawCharacterSwitch(ctx, t, character, to, 'left', desk(lib));
@@ -178,7 +212,7 @@ window.addEventListener('load', () => {
         if (depth) depths.set(lib.keyForCode('KeyA', layout), depth);
         if (i >= 4 && i <= 6) depths.set(lib.keyForCode('KeyS', layout), .88);
         lib.paintKeys(ctx, depths, character, reverse, layout);
-      }, Math.floor(height * .6));
+      }, { keyboard: true, top: Math.floor(height * .6) });
     }
     release();
 
@@ -332,7 +366,8 @@ window.addEventListener('load', () => {
         }
       }
     }
-    document.body.textContent = 'PASS ' + frames + ' frames (' + standalone + ' keyboard, ' + (frames - standalone) + ' scene), zero changed pixels';
+    document.body.textContent = 'PASS ' + frames + ' frames (' + standalone + ' keyboard, ' + (frames - standalone) + ' scene), ' +
+      roundedFrames + ' frames with one tolerated RGB pixel (' + roundedKeyboardFrames + ' keyboard)';
   } catch (error) {
     document.body.textContent = 'FAIL after ' + frames + ' frames: ' + error + '\n' + error.stack;
   }

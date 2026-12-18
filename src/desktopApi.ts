@@ -1,3 +1,4 @@
+import type { SavedAccessoryState } from './accessories';
 import type { Character } from './bearScene';
 import type { CharacterRef, PackSummary } from './characters/types';
 import type { VectorPackData } from './characters/vector/schema';
@@ -27,16 +28,26 @@ export interface PetPreferences {
   opacity: number;
   alwaysOnTop: boolean;
   keyProjection: boolean;
+  headphones?: boolean;
+  accessories?: Readonly<Record<string, SavedAccessoryState>>;
   devicesFacePet: boolean;
   keyboardLayout: KeyboardLayout;
   updateMode: UpdateMode;
   restReminder: RestReminderPreferences;
 }
 
+export interface AccessoryPreferenceChange {
+  accessoryId: string;
+  enabled: boolean;
+  model?: string;
+  variant?: string;
+}
+
 export type PreferenceChange =
   | {
       [Name in keyof PetPreferences]: { kind: Name; value: PetPreferences[Name] };
     }[keyof PetPreferences]
+  | { kind: 'accessory'; value: AccessoryPreferenceChange }
   | { kind: 'overFullscreen'; value: boolean };
 
 export interface AutostartState {

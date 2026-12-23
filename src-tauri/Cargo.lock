@@ -5416,6 +5416,7 @@ version = "0.2.0"
 dependencies = [
  "cc",
  "futures-lite",
+ "getrandom 0.4.3",
  "gtk",
  "libc",
  "objc2-core-foundation",

@@ -280,19 +280,120 @@ function installPetMock(pack) {
         tick(1000);
         wearing(member);
       };
+      const requestAction = detail => canvas.dispatchEvent(new CustomEvent('pet-ai-action', { detail }));
+      const requestResult = detail => canvas.dispatchEvent(new CustomEvent('pet-ai-result', { detail }));
       // A compatible action can start while putting on headphones. Its timer must survive.
       tick(3100);
       check(label().includes('戴上耳机'), 'Startup did not begin putting on headphones');
+      requestAction('tea');
+      check(label().includes('戴上耳机'), 'AI action interrupted an accessory transition');
       emit('pet-interact', 'tea');
-      tick(2000);
+      tick(1900);
+      requestAction('boba');
+      check(label().includes('喝热茶'), 'AI action interrupted a menu action');
+      requestResult('aiCelebrate');
+      canvas.dispatchEvent(new Event('pet-ai-stop'));
+      check(label().includes('喝热茶'), 'Result interrupted a manual action');
+      tick(100);
       check(label().includes('喝热茶'), 'Compatible action did not start');
       tick(6000);
       wearing('一二');
 
+      const aiReactions = member => {
+        const before = canvas.toDataURL();
+        const pose = (id, description, result = false) => {
+          if (result) requestResult(id);
+          else requestAction(id);
+          tick(515);
+          check(label().includes(member) && label().includes(description), id + ' did not resolve for ' + member + ': ' + label());
+          check(canvas.toDataURL() !== before, id + ' did not render');
+        };
+        const approval = () => check(label().includes('吹口哨'), 'Expected approval fallback: ' + label());
+        pose('aiThink', '喝热茶');
+        pose('aiType', '喝珍珠奶茶');
+        check(!document.querySelector('#press-status').textContent.includes('按下'), 'Fallback generated real input');
+        pose('aiRaise', '吹口哨');
+        requestAction('aiType');
+        approval();
+        canvas.dispatchEvent(new Event('pet-ai-stop'));
+        wearing(member);
+        // A menu binding selected by the hook is automatic too.
+        pose('tea', '喝热茶');
+        pose('aiRaise', '吹口哨');
+        canvas.dispatchEvent(new Event('pet-ai-stop'));
+        wearing(member);
+        pose('aiCelebrate', '喝可乐', true);
+        requestResult('stretch');
+        requestResult('aiFrustrated'); // The fallback requires taking off headphones.
+        check(label().includes('喝可乐'), 'An incompatible result interrupted the current action');
+        emit('pet-low-power', true);
+        requestAction('aiThink');
+        wearing(member);
+        emit('pet-low-power', false);
+        pose('aiType', '喝珍珠奶茶');
+        emit('pet-input', { kind: 'backgroundKey', code: 'KeyD', down: true });
+        tick(100);
+        check(!label().includes('喝珍珠奶茶'), 'Real input did not interrupt the work fallback');
+        requestAction('aiRaise');
+        check(!label().includes('吹口哨'), 'AI interrupted real typing');
+        emit('pet-input', { kind: 'backgroundKey', code: 'KeyD', down: false });
+        tick(1300);
+        wearing(member);
+
+        // A native session reset may arrive instead of the matching key-up.
+        // Hiding explicitly cancels a pose and never queues another one.
+        requestAction('aiType');
+        tick(320);
+        emit('pet-visible', false);
+        requestAction('aiCelebrate');
+        emit('pet-visible', true);
+        tick(180);
+        wearing(member);
+        emit('pet-input', { kind: 'backgroundKey', code: 'KeyF', down: true });
+        tick(100);
+        emit('pet-input', { kind: 'reset' });
+        tick(1300);
+        pose('aiRaise', '吹口哨');
+        // Brief WebView occlusion preserves the pose. A long one must
+        // neither restart an expired pose nor replay a hidden request.
+        const occlude = ms => {
+          Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+          try {
+            tick(ms);
+            requestAction('aiFrustrated');
+          } finally {
+            delete document.hidden;
+            document.dispatchEvent(new Event('visibilitychange'));
+          }
+        };
+        occlude(250);
+        approval();
+        occlude(5000);
+        tick(300);
+        wearing(member);
+        pose('aiThink', '喝热茶');
+        canvas.dispatchEvent(new Event('pet-ai-stop'));
+        wearing(member);
+      };
+      aiReactions('一二');
       const current = () => monitors.at(-1);
       check(current()?.enabled, 'Wearing headphones should start the media monitor');
       const music = (playing, generation = current().generation) => emit('pet-music', [generation, playing]);
       const dancing = () => check(label() === '一二正在听歌', 'Expected music, got ' + label());
+      for (const id of [null, {}, 'unknown', 'sleep', 'headStack', 'nosePick', 'cheekRub']) {
+        requestAction(id);
+        wearing('一二');
+      }
+      emit('pet-low-power', true);
+      requestAction('tea');
+      wearing('一二');
+      emit('pet-low-power', false);
+      requestAction('tea');
+      check(label().includes('喝热茶'), 'AI action did not use the current menu');
+      emit('pet-input', { kind: 'activity' });
+      tick(1200);
+      wearing('一二');
       music(true);
       tick(650);
       wearing('一二');
@@ -301,6 +402,8 @@ function installPetMock(pack) {
       wearing('一二');
       music(true);
       tick(900);
+      dancing();
+      requestAction('tea');
       dancing();
       let musicNotes = 0;
       const previousStroke = ctx.stroke;
@@ -644,6 +747,13 @@ function installPetMock(pack) {
       tick(9000);
       wearing('布布');
 
+      aiReactions('布布');
+      requestAction('boba');
+      check(label().includes('布布') && label().includes('奶茶'), 'Stale member used after handoff');
+      emit('pet-input', { kind: 'activity' });
+      tick(1200);
+      wearing('布布');
+
       // Changing the preference during the peek must not start a second take-off or put-on.
       emit('pet-interact', 'headStack');
       tick(550);
@@ -740,6 +850,34 @@ function installPetMock(pack) {
         const start = frames;
         tick(2000);
         check(Math.abs(frames - start - (powerSaving ? 16 : 30)) <= 1, 'Incorrect sleep cadence');
+      }
+      emit('pet-low-power', true);
+      requestAction('aiRaise');
+      check(label().includes('打瞌睡'), 'A suppressed approval woke the pet');
+      emit('pet-low-power', false);
+      requestResult('aiFrustrated');
+      tick(450);
+      check(label().includes('揉脸'), 'A sleeping pet missed the failure fallback');
+      canvas.dispatchEvent(new Event('pet-ai-stop'));
+      tick(126000);
+      check(label().includes('打瞌睡'), 'Late-night sleep did not resume');
+      requestAction('aiRaise');
+      tick(600);
+      check(label().includes('吹口哨'), 'A sleeping pet missed an approval');
+      tick(6000); // Finish the reminder and put the headphones back on.
+      wearing('一二');
+      Date.prototype.getHours = () => 12;
+      // Exercise the production idle dispatcher without the newer WebKit API.
+      const hasOwn = Object.hasOwn;
+      try {
+        Object.hasOwn = undefined;
+        tick(126000);
+        check(/摸鱼|玩手机/.test(label()), 'Daytime idle did not start');
+        requestResult('aiCelebrate');
+        tick(450);
+        check(label().includes('喝可乐'), 'A passive idle blocked the result fallback');
+      } finally {
+        Object.hasOwn = hasOwn;
       }
       emit('pet-input', { kind: 'activity' });
       tick(4000);

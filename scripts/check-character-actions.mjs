@@ -28,6 +28,29 @@ const { BUILTIN_YIER_ACTIONS, BUILTIN_BUBU_ACTIONS, BUILTIN_HANDOFFS, BUILTIN_TI
 const { BUILTIN_PACK_ID, BUILTIN_MEMBER_YIER, BUILTIN_MEMBER_BUBU } = builtinCatalogMod;
 const { WARM_DEVICE_THEME, COOL_DEVICE_THEME } = deviceThemeMod;
 
+const { isAiAction, resolveAiAction, isTeamAction } = await loadTsModule('src/aiMotion.ts');
+const hasOwn = Object.hasOwn;
+try {
+  Object.hasOwn = undefined;
+  for (const id of ['sleep', 'stretch', 'toString', '__proto__']) assert.equal(isAiAction(id), false);
+  for (const [id, fallback] of Object.entries({
+    aiThink: 'tea', aiType: 'boba', aiRaise: 'whistle', aiCelebrate: 'cola', aiFrustrated: 'cheekRub',
+    teamCode: null, teamReview: null, teamHighFive: null,
+  })) {
+    assert.equal(isAiAction(id), true);
+    assert.equal(isTeamAction(id), fallback === null);
+    assert.equal(resolveAiAction(id, {}), fallback);
+    const animation = { durationMs: 100, description: id, draw: () => null };
+    assert.equal(resolveAiAction(id, { [id]: animation }), id);
+    if (fallback) for (const actions of [BUILTIN_YIER_ACTIONS, BUILTIN_BUBU_ACTIONS]) {
+      const action = actions.find(a => a.id === fallback);
+      assert(action && action.interruptible !== false && action.triggers.some(t => t.type === 'menu'));
+    }
+  }
+} finally {
+  Object.hasOwn = hasOwn;
+}
+
 // Keep all 15 frames of 640 (including blink variations) and all six of 641.
 const stack = await loadTsModule('src/headStackMotion.ts');
 for (const [character, step, count, repeats] of [['一二', 80, 6, 6], ['布布', 90, 15, 2]]) {

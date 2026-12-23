@@ -1,4 +1,5 @@
 import type { Character } from './bearScene';
+import { isAiAction, type AiAction, type AiDeskPose } from './aiMotion';
 import { BUILTIN_TIMINGS } from './characters/builtin/actions';
 import {
   bell, clamp, clipAboveKeyboard, drawChubbyBearArm, easeInCubic, easeInOutCubic, easeOutBack, easeOutCubic,
@@ -38,7 +39,7 @@ const sleepExitMs = 950;
 export const teaDurationMs = teaEnterMs + teaCycleMs;
 export const bobaDurationMs = bobaEnterMs + bobaCycleMs * bobaCycles;
 
-export const deskIdleEnterMs: Record<Exclude<DeskIdleKind, 'headStack'>, number> = {
+export const deskIdleEnterMs: Record<Exclude<DeskIdleKind, 'headStack' | AiAction>, number> = {
   phone: phoneEnterMs,
   tea: teaEnterMs,
   boba: bobaEnterMs,
@@ -139,7 +140,7 @@ export type BearIdlePose =
   | { kind: 'nosePick'; pose: NosePickPose }
   | { kind: 'sleep'; pose: SleepPose };
 
-export type DeskIdlePose = BearIdlePose
+export type DeskIdlePose = BearIdlePose | AiDeskPose
   | { kind: 'headStack'; pose: HeadStackPose }
   | { kind: 'cheekRub'; pose: CheekRubPose }
   | { kind: 'stretch'; pose: StretchPose }
@@ -642,6 +643,7 @@ function bobaExitPoseAt(exitElapsedMs: number, from: BobaPose): BobaPose | null 
 }
 
 export function deskIdlePoseAt(kind: DeskIdleKind, elapsedMs: number, character: Character): DeskIdlePose | null {
+  if (isAiAction(kind)) return { kind, elapsedMs };
   if (kind === 'phone') return { kind: 'phone', pose: phonePoseAt(elapsedMs) };
   if (kind === 'tea') return { kind: 'tea', pose: teaPoseAt(elapsedMs) };
   if (kind === 'boba') return { kind: 'boba', pose: bobaPoseAt(elapsedMs) };
@@ -668,6 +670,8 @@ export function deskIdlePoseAt(kind: DeskIdleKind, elapsedMs: number, character:
 }
 
 export function deskIdleExitPoseAt(from: DeskIdlePose, exitElapsedMs: number): DeskIdlePose | null {
+  // The natural return is part of the one-shot. Real input takes over immediately.
+  if ('elapsedMs' in from) return null;
   if (from.kind === 'phone') {
     const pose = phoneExitPoseAt(exitElapsedMs, from.pose);
     return pose ? { kind: 'phone', pose } : null;

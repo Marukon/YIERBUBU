@@ -2,6 +2,7 @@ import {
   drawBearScene, drawSceneChair, releaseInteractionLayers,
   type Character, type HeadHitArea, type PawMotion, type Workstation,
 } from '../../bearScene';
+import { aiAnimations } from '../../aiMotion';
 import { drawCheekPinchFrame } from '../../cheekPinch';
 import { drawCheekRubFrame } from '../../cheekRub';
 import { drawCharacterSwitch, switchHoldUntil } from '../../characterSwitch';
@@ -103,7 +104,14 @@ export function createBuiltinPackRuntime(): PackRuntime {
     }
 
     // 3. Dedicated desk idle renderers
-    const deskIdle = (frame.deskIdle ?? null) as DeskIdlePose | null;
+    let deskIdle = (frame.deskIdle ?? null) as DeskIdlePose | null;
+    if (deskIdle && 'elapsedMs' in deskIdle) {
+      const animation = aiAnimations[deskIdle.kind];
+      if (animation) {
+        return headHitAreaToRegions(animation.draw(ctx, deskIdle, character, workstation, worn, frame));
+      }
+      deskIdle = null;
+    }
     if (deskIdle?.kind === 'headStack') {
       drawHeadStackFrame(ctx, workstation, character, deskIdle.pose, worn);
       return [];

@@ -56,6 +56,7 @@ import {
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
 import { headphonePreference, type SavedAccessoryState } from './accessories';
+import { aiAnimations, isAiAction, isTeamAction, resolveAiAction, type AiAction } from './aiMotion';
 import { actionRequiresHeadphonesOff, HeadphoneController } from './headphoneState';
 import { MusicMotion, musicPose } from './musicMotion';
 
@@ -176,6 +177,7 @@ type RestReminder =
   | { phase: 'stretching' };
 
 const shortIdleActions = {
+  ...aiAnimations,
   tea: { durationMs: teaDurationMs },
   boba: { durationMs: bobaDurationMs },
   cola: { durationMs: colaDurationMs },
@@ -208,7 +210,7 @@ type IdleExit =
   | { kind: 'fishing'; at: number; elapsedMs: number }
   | { kind: 'desk'; at: number; from: DeskIdlePose; mode: InteractionMode };
 
-const idleDescriptions: Record<IdleKind, string> = {
+const idleDescriptions: Record<Exclude<IdleKind, AiAction>, string> = {
   fishing: '正在摸鱼',
   phone: '正在偷偷玩手机',
   tea: '正在喝热茶',
@@ -225,6 +227,10 @@ const idleDescriptions: Record<IdleKind, string> = {
   nosePick: '正在抠鼻屎',
   sleep: '正在打瞌睡',
 };
+
+function idleDescription(kind: IdleKind): string {
+  return isAiAction(kind) ? aiAnimations[kind]?.description ?? '' : idleDescriptions[kind];
+}
 
 const canvas = document.querySelector<HTMLCanvasElement>('#bear-scene');
 const status = document.querySelector<HTMLParagraphElement>('#press-status');
@@ -310,6 +316,7 @@ async function startBearScene(
   const canvasProjections: CanvasKeyProjection[] = [];
   let inputEnabled = true;
   let lowPowerMode = false;
+  let activeIdle: { kind: IdleKind; startedAt: number; mode: InteractionMode; aiRequest?: ShortIdleKind } | null = null;
   const cadence = new MotionCadence();
   let paceMotion = false;
   let macWindow = false;
@@ -332,6 +339,7 @@ async function startBearScene(
   let wantsMusicFrame = false;
 
   function idleEnterDuration(kind: IdleKind, character: Character): number {
+    if (isAiAction(kind)) return 0;
     if (kind === 'headStack') {
       // 只在耳塞落下的几百毫秒内继续逐帧绘制，之后仍按原动作节拍刷新。
       return headphones.isWearingEarPods() ? earPodsContactMs(character) + earPodsFallMs : stackStartMs(character);
@@ -470,6 +478,7 @@ async function startBearScene(
       await petWindow?.listen<boolean>('pet-low-power', ({ payload }) => {
         powerEvent = true;
         lowPowerMode = payload;
+        if (lowPowerMode) stopAiAction();
         cadence.reset();
       }).catch(console.error);
       const settings = await core.invoke<PetSettings>('get_pet_settings');
@@ -612,7 +621,6 @@ async function startBearScene(
   let lastKeyPressAt = -Infinity;
   let sweat: { startedAt: number; lastPressAt: number } | null = null;
   let lastActivityAt = performance.now();
-  let activeIdle: { kind: IdleKind; startedAt: number; mode: InteractionMode } | null = null;
   let idleExit: IdleExit | null = null;
   let queuedInteraction: string | null = null;
   let queuedVectorMember: string | null = null;
@@ -926,14 +934,14 @@ async function startBearScene(
     return Math.min(longIdleAt, shortIdleAt) - now;
   }
 
-  function startIdle(kind: IdleKind, now: number, manual = false): void {
+  function startIdle(kind: IdleKind, now: number, manual = false, aiRequest?: ShortIdleKind): void {
     const locked = !restReminder && isShortIdle(kind) && requiresCompletion(actionRegistry.getAction(kind));
     // 不可打断的随机动作会屏蔽松键事件，先清空此前按住的键和鼠标。
     if (locked && !manual) {
       stopCheekPinch(true);
       clearInput(true, true);
     }
-    activeIdle = { kind, startedAt: now, mode: locked ? 'locked' : manual ? 'manual' : 'normal' };
+    activeIdle = { kind, startedAt: now, aiRequest, mode: locked ? 'locked' : manual ? 'manual' : 'normal' };
     if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
       restartRestTimer(now);
     }
@@ -941,7 +949,7 @@ async function startBearScene(
     clearKeyProjections();
     clearMouseClickEffects();
     updateSceneLabel();
-    status.textContent = restReminder?.phase === 'rubbing' ? restReminderAnnouncement : `${character}${idleDescriptions[kind]}`;
+    status.textContent = restReminder?.phase === 'rubbing' ? restReminderAnnouncement : `${character}${idleDescription(kind)}`;
   }
 
   function beginIdleExit(now: number, queueSleep = false, keepMode = true): void {
@@ -954,7 +962,7 @@ async function startBearScene(
       const from = deskIdlePoseAt(activeIdle.kind, elapsedMs, character);
       idleExit = from ? { kind: 'desk', at: now, from, mode: keepMode ? activeIdle.mode : 'normal' } : null;
     }
-    const previousText = `${character}${idleDescriptions[activeIdle.kind]}`;
+    const previousText = `${character}${idleDescription(activeIdle.kind)}`;
     activeIdle = null;
     pendingSleep = queueSleep;
     if (status.textContent === previousText || status.textContent === restReminderAnnouncement) status.textContent = '';
@@ -997,7 +1005,7 @@ async function startBearScene(
     }
 
     if (isShortIdle(activeIdle.kind)) {
-      const action = shortIdleActions[activeIdle.kind];
+      const action = shortIdleActions[activeIdle.kind]!;
       const elapsed = now - activeIdle.startedAt;
       const remaining = action.durationMs - elapsed;
       if (remaining <= 0) {
@@ -1376,7 +1384,7 @@ async function startBearScene(
       : activeIdle === null && music.active && headphones.phase === 'wearing' ? `${character}正在听歌`
       : activeIdle === null
         ? (headphones.isVisiblyWorn() ? `${character}戴着耳机坐在键盘和鼠标前` : `${character}坐在键盘和鼠标前`)
-        : `${character}${idleDescriptions[activeIdle.kind]}`;
+        : `${character}${idleDescription(activeIdle.kind)}`;
     canvas.setAttribute('aria-label', label);
   }
 
@@ -1424,7 +1432,7 @@ async function startBearScene(
     }
   }
 
-  function isHeadphonePutOnBlocked(): boolean {
+  function isHeadphonePutOnBlocked(replaceIdle = false): boolean {
     return (
       isHidden()
       || exitStartedAt !== null
@@ -1435,7 +1443,7 @@ async function startBearScene(
       || selectedCharacter !== character
       || restReminder !== null
       || pendingSleep
-      || activeIdle !== null
+      || (activeIdle !== null && !replaceIdle)
       || idleExit !== null
       || headRubGesture !== null
       || cheekPinchGesture !== null
@@ -1456,7 +1464,7 @@ async function startBearScene(
     scheduleMotion();
   }
 
-  function requestStartIdle(kind: IdleKind, now: number, manual = false): boolean {
+  function requestStartIdle(kind: IdleKind, now: number, manual = false, aiRequest?: ShortIdleKind): boolean {
     if (actionRequiresHeadphonesOff(kind)
       && headphones.requestTakeOffFor({ kind: 'idle', idleKind: kind, manual }, now)) {
       stopHeadRub();
@@ -1466,7 +1474,7 @@ async function startBearScene(
       scheduleMotion();
       return false;
     }
-    startIdle(kind, now, manual);
+    startIdle(kind, now, manual, aiRequest);
     return true;
   }
 
@@ -1593,6 +1601,73 @@ async function startBearScene(
   function interactionMode(): InteractionMode {
     if (activeVectorRuntime) return activeVectorRuntime.controller.isTimelineLocked ? 'locked' : 'normal';
     return activeIdle?.mode ?? (idleExit?.kind === 'desk' ? idleExit.mode : 'normal');
+  }
+
+  function stopAiAction(): void {
+    if (!activeIdle?.aiRequest) return;
+    const now = performance.now();
+    beginIdleExit(now);
+    idleExit = null;
+    scheduleIdleTick(now);
+    if (!isHidden()) render();
+    scheduleMotion();
+  }
+
+  // Track the requested slot separately from the actual idle. An approval can
+  // interrupt an automatic fallback, but never the same action chosen manually.
+  function playAiAction(event: Event): void {
+    const requested: unknown = (event as CustomEvent).detail;
+    if (typeof requested !== 'string' || activeVectorRuntime) return;
+    const slot = isAiAction(requested) ? requested : undefined;
+    const team = slot !== undefined && isTeamAction(slot);
+    if (team !== (event.type === 'pet-ai-team-action')) return;
+    const kind = slot ? resolveAiAction(slot) : requested;
+    if (!kind || !isShortIdle(kind)) return;
+    const now = performance.now();
+    const current = activeIdle?.aiRequest;
+    const wakeIdle = activeIdle?.mode === 'normal' && !isShortIdle(activeIdle.kind);
+    const playingTeam = current !== undefined && isTeamAction(current);
+    const replaceIdle = wakeIdle || current !== undefined;
+    if (reducedMotion.matches || lowPowerMode || !inputEnabled || isHeadphonePutOnBlocked(replaceIdle)
+      || isInteractionBlocked() || music.active || pendingKeyTap || headRub.amount
+      || inputs.size || typingReady || mouseSwing || hasHeldMouseButton()
+      || (headphones.isVisiblyWorn() && actionRequiresHeadphonesOff(kind))) return;
+    if (team) {
+      if (!current && now - lastActivityAt < 2000) return;
+      if (current === 'teamHighFive' || (current && !playingTeam && current !== 'aiThink' && current !== 'aiType')) return;
+    } else if (playingTeam) {
+      // Check the result's binding below before replacing the current pair.
+      if (event.type !== 'pet-ai-result') return;
+    } else if (current) {
+      if (current === requested || slot === 'aiThink') return;
+      if (slot === 'aiType' && isAiAction(current) && current !== 'aiThink') return;
+    }
+    if (!isAiAction(kind)) {
+      const binding = actionRegistry.findMenuAction(kind);
+      if (!binding || requiresCompletion(binding.action)) return;
+    }
+    if (!requestStartIdle(kind, now, false, slot ?? kind)) return;
+    // Only an accepted paired action suppresses the normal single response.
+    if (team) event.preventDefault();
+    if (wakeIdle) lastActivityAt = now;
+    scheduleIdleTick(now);
+    render();
+    scheduleMotion();
+  }
+
+  if (petWindow) {
+    canvas.addEventListener('pet-ai-action', playAiAction);
+    canvas.addEventListener('pet-ai-result', playAiAction);
+    canvas.addEventListener('pet-ai-team-action', playAiAction);
+    canvas.addEventListener('pet-ai-stop', () => {
+      if (activeIdle?.aiRequest && !isTeamAction(activeIdle.aiRequest)) stopAiAction();
+    });
+    canvas.addEventListener('pet-ai-team-stop', () => {
+      if (activeIdle?.aiRequest && isTeamAction(activeIdle.aiRequest)) stopAiAction();
+    });
+    reducedMotion.addEventListener('change', () => {
+      if (reducedMotion.matches) stopAiAction();
+    });
   }
 
   function triggerInteraction(kind: string): void {
@@ -2691,6 +2766,7 @@ async function startBearScene(
     void petWindow.listen<boolean>('pet-visible', ({ payload }) => {
       if (windowVisible === payload) return;
       windowVisible = payload;
+      if (!windowVisible) stopAiAction();
       nativeReveal = false;
       syncVisibility();
     });

@@ -1,4 +1,5 @@
 import './settings.css';
+import { loadAiSettings } from './aiSettings';
 import {
   BEIHAI_BEAR_COLORS,
   BEIHAI_BEAR_MODEL_ID,
@@ -560,6 +561,7 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
       input === autostartInput
       || input === autostartGameModeInput
       || input === restReminderEnabled
+      || input.closest('#ai-settings')
       || input.closest('#appearance-accessories')
     ) {
       continue;
@@ -623,6 +625,7 @@ async function loadSettings(): Promise<void> {
     }
     await refreshInstalledPacks();
     fields.disabled = false;
+    void loadAiSettings();
   } catch (error) {
     showError('读取设置失败。', error);
   }

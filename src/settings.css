@@ -498,3 +498,24 @@ h2 {
   margin: 12px 0 0;
   color: #9c322e;
 }
+
+#ai-settings {
+  margin: 10px 0 6px;
+  padding-top: 4px;
+}
+
+#ai-settings legend {
+  color: #725347;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+#ai-settings p,
+#ai-settings [role="status"] {
+  font-size: 13px;
+  color: #775a4e;
+  overflow-wrap: anywhere;
+}
+
+#ai-settings p { margin: 4px 0 8px; }
+#ai-settings button { flex-shrink: 0; }

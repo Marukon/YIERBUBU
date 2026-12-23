@@ -1,4 +1,5 @@
 import './style.css';
+import { AiReminders } from './aiReminders';
 import { idleInterval, MotionCadence } from './renderCadence';
 import {
   defaultKeyboardLayout, isKeyboardLayout, isMainTypingKey, keyAtPoint, keyForCode, keyPoint, keyPosition,
@@ -318,6 +319,9 @@ async function startBearScene(
   let lowPowerMode = false;
   let activeIdle: { kind: IdleKind; startedAt: number; mode: InteractionMode; aiRequest?: ShortIdleKind } | null = null;
   const cadence = new MotionCadence();
+  const reminders = new AiReminders(canvas, document.querySelector('#ai-announcement')!, render,
+    // The action listener decides whether a running motion can be replaced.
+    () => !isInteractionBlocked() && !isHidden() && !headRub.amount && !typingReady);
   let paceMotion = false;
   let macWindow = false;
   const displayContext = ctx;
@@ -1084,6 +1088,7 @@ async function startBearScene(
     wantsMusicFrame = false;
     drawFrame();
     syncMusicMonitor();
+    if (!pendingExit && exitStartedAt === null) reminders.paint(ctx, sceneToCanvas, sceneTop, passThroughHovered);
     // Continuous motion owns the redraw until its final frame.
     if (previousTime === 0) scheduleMusicFrame();
     syncPassThroughHover();
@@ -2714,6 +2719,7 @@ async function startBearScene(
 
   window.addEventListener('blur', () => resetInput());
   if (petWindow) {
+    void reminders.connect().catch(() => { /* Optional on older desktop builds. */ });
     void petWindow.listen<CharacterActivationRequest>('pet-activate-selection', ({ payload }) => {
       void activation.request(payload.selection, { requestSeq: payload.requestSeq }).catch(console.error);
     });
@@ -2761,7 +2767,9 @@ async function startBearScene(
     });
     void petWindow.listen<PassThroughCursor | null>('pet-pass-through-cursor', ({ payload }) => {
       passThroughCursor = payload;
+      const before = passThroughHovered;
       syncPassThroughHover(true);
+      if (before !== passThroughHovered && reminders.hasSessions) render();
     });
     void petWindow.listen<boolean>('pet-visible', ({ payload }) => {
       if (windowVisible === payload) return;
@@ -2867,6 +2875,8 @@ async function startBearScene(
     if (isHidden()) {
       syncMusicMonitor();
       if (pendingExit || exitStartedAt !== null) return;
+      const transient = macWindow && windowVisible;
+      reminders.hide(transient);
       cancelMotion();
       if (activeVectorRuntime && !activeVectorRuntime.controller.isTimelineLocked) activeVectorRuntime.controller.reset();
       vectorIdle = undefined;
@@ -2896,12 +2906,12 @@ async function startBearScene(
       // WebKit may briefly occlude a window during a Space transition.
       // Drop scratch buffers immediately, but keep the released keyboard
       // warm through a short occlusion. Explicit hide always frees it.
-      const transient = macWindow && windowVisible;
       runtimeHost.releaseLayers(transient);
       if (transient) hiddenLayerTimer = window.setTimeout(() => runtimeHost.releaseLayers(false), 3000);
       return;
     }
     armRestTimer(restDueAt);
+    reminders.reveal();
     void activation.flushDeferredOnVisible().catch(console.error);
     // updateIdleScene paints an active idle animation itself.
     if (!activeIdle || exitStartedAt !== null) render();

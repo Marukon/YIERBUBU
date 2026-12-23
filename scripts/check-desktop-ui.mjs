@@ -151,7 +151,7 @@ function assert(cond, msg) {
 
 // Exercise the production index entry point. Only the desktop IPC, clock and
 // pointer capture are simulated. Observe the actual canvas, never call the runtime.
-function installPetMock(pack) {
+function installPetMock(pack, mac = false) {
   const handlers = {};
   let ready;
   const startup = new Promise(resolve => { ready = resolve; });
@@ -171,10 +171,15 @@ function installPetMock(pack) {
   window.__TAURI__ = {
     window: { getCurrentWindow: () => ({ listen: async (key, handler) => { handlers[key] = handler; } }) },
     core: { async invoke(command, args) {
+      if (command === 'ai_status') return {
+        revision: 0, preferences: { codex: false, claude: false, reactions: false, team: false },
+        codex: { active: 0, pending: 0 }, claude: { active: 0, pending: 0 }, notice: null,
+      };
       if (command === 'set_music_monitor') monitors.push(args);
       if (command === 'get_pet_settings') {
         await startup;
-        return { preferences: prefs, sceneTop: 50, musicAvailable: true, inputEnabled: true, characterSelection: selection(pack ? 'leaf' : 'yier'), selectionVersion: version };
+        return { preferences: prefs, sceneTop: 50, musicAvailable: true, lowPowerMode: mac ? false : undefined,
+          inputEnabled: true, characterSelection: selection(pack ? 'leaf' : 'yier'), selectionVersion: version };
       }
       if (command === 'load_character_pack') return pack;
       if (command === 'set_character_selection') {
@@ -296,6 +301,17 @@ function installPetMock(pack) {
       check(label().includes('喝热茶'), 'Result interrupted a manual action');
       tick(100);
       check(label().includes('喝热茶'), 'Compatible action did not start');
+      const actions = { start: 'tea', typing: 'none', command: 'none', testing: 'none',
+        attention: 'cheekRub', end: 'stretch', passed: 'none', failed: 'none' };
+      const requests = [];
+      const collectRequest = event => requests.push(event.detail);
+      canvas.addEventListener('pet-ai-action', collectRequest);
+      emit('pet-ai-status', {
+        revision: 1, preferences: { codex: true, claude: false, reactions: true, team: false, actions },
+        codex: { active: 1, pending: 0 }, claude: { active: 0, pending: 0 }, notice: { tool: 'codex', kind: 'attention' },
+      });
+      canvas.removeEventListener('pet-ai-action', collectRequest);
+      check(label().includes('喝热茶') && !requests.length, 'Approval interrupted a manual action');
       tick(6000);
       wearing('一二');
 
@@ -416,6 +432,67 @@ function installPetMock(pack) {
       check(musicNotes > 0, 'Music notes missing');
       check(frames - before >= 28 && frames - before <= 31, 'Music must have its own 30fps cadence');
       check(matrices.some(([a,b]) => Math.abs(b) > .01 && a > .9), 'No music tilt');
+      const announcement = document.querySelector('#ai-announcement');
+      canvas.addEventListener('pet-ai-action', collectRequest);
+      const preferences = { codex: true, claude: true, reactions: true, team: false, actions };
+      const notify = (revision, tool, kind, active, pending) => emit('pet-ai-status', {
+        revision: revision + 1, preferences: { ...preferences, actions: { ...actions } }, notice: kind ? { tool, kind } : null,
+        codex: { active, pending: 0 }, claude: { active: pending ? 1 : 0, pending },
+      });
+      const texts = [];
+      const fillText = ctx.fillText;
+      ctx.fillText = function (value, ...args) {
+        texts.push(value);
+        return fillText.call(this, value, ...args);
+      };
+      notify(1, 'claude', 'attention', 1, 2);
+      notify(1, 'claude', 'attention', 1, 2);
+      notify(0, 'codex', 'end', 0, 0);
+      check(announcement.textContent.includes('2 项待确认') && requests.join() === 'cheekRub', 'Lost or repeated prompt');
+      notify(2, 'codex', 'end', 0, 2);
+      check(announcement.textContent.includes('待确认') && requests.length === 1,
+        'Another session displaced a pending approval');
+      canvas.dispatchEvent(new Event('pointerenter'));
+      check(texts.includes('Codex 本轮已结束'), 'Missing last completed tool alongside pending prompt');
+      canvas.dispatchEvent(new Event('pointerleave'));
+      notify(3, 'claude', 'resume', 1, 1);
+      check(!announcement.textContent && texts.at(-1) === '1', 'Missing remaining approval badge');
+      canvas.dispatchEvent(new Event('pointerenter'));
+      check(texts.includes('Codex · 1 个会话运行中') && texts.includes('Claude Code · 1 项待确认'), 'Missing hover details');
+      canvas.dispatchEvent(new Event('pointerleave'));
+      notify(4, 'claude', 'cancel', 1, 0);
+      check(!announcement.textContent, 'Cancellation reported a failure');
+      notify(5, 'codex', 'attention', 1, 0);
+      check(announcement.textContent === 'Codex 等你确认', 'Missing transient prompt');
+      tick(5100);
+      check(!announcement.textContent, 'Transient prompt failed to expire');
+      notify(6, 'codex', 'end', 0, 0);
+      check(announcement.textContent === 'Codex 本轮已结束', 'Stop should not imply success');
+      notify(7, 'codex', null, 0, 0);
+      check(!announcement.textContent, 'Manual clear retained stale text');
+      const agent = (revision, workers, kind) => emit('pet-ai-status', {
+        revision, preferences: { ...preferences, team: true },
+        codex: { active: 1, pending: 0, workers }, claude: { active: 0, pending: 0 },
+        notice: { tool: 'codex', kind },
+      });
+      agent(9, 1, 'join');
+      canvas.dispatchEvent(new Event('pointerenter'));
+      check(texts.includes('Codex · 1 会话 · 1 子任务'), 'Subagent counted as a separate conversation');
+      agent(10, 0, 'leave');
+      check(!announcement.textContent, 'Subagent stop announced completion');
+      canvas.dispatchEvent(new Event('pointerleave'));
+      notify(10, 'codex', null, 0, 0);
+      check(requests.join() === 'cheekRub,cheekRub,stretch', 'Unexpected motion for approval, stop or subagent');
+      notify(11, 'codex', 'typing', 1, 0);
+      notify(12, 'codex', 'failed', 0, 0);
+      check(requests.length === 3 && announcement.textContent === 'Codex 本轮失败', 'Silent choices lost failure text');
+      preferences.reactions = false;
+      notify(13, 'codex', 'attention', 1, 0);
+      check(requests.length === 3 && announcement.textContent === 'Codex 等你确认', 'Motion switch disabled reminders');
+      notify(14, 'codex', null, 0, 0);
+      preferences.reactions = true;
+      ctx.fillText = fillText;
+      dancing();
       const musicGeneration = current().generation;
       for (const powerSaving of [true, false]) {
         emit('pet-preferences', { ...prefs, powerSaving });
@@ -474,6 +551,279 @@ function installPetMock(pack) {
       const stopped = frames;
       tick(600);
       check(frames === stopped, 'Music kept rendering after fade-out');
+      // Test the configured choice without relying on the optional action consumer.
+      actions.attention = 'boba';
+      notify(15, 'codex', 'attention', 1, 0);
+      canvas.removeEventListener('pet-ai-action', collectRequest);
+      check(requests.at(-1) === 'boba' && requests.length === 4, 'Ignored custom action choice');
+      emit('pet-input', { kind: 'activity' });
+      tick(1200);
+      notify(16, 'codex', null, 0, 0);
+      wearing('一二');
+
+      // Exercise the same production settings in both standalone and combined builds.
+      const overlay = [];
+      ctx.fillText = function (value, ...args) {
+        if (/Codex|Claude|待确认|^[1-9]$/.test(value)) overlay.push(value);
+        return fillText.call(this, value, ...args);
+      };
+      canvas.addEventListener('pet-ai-action', collectRequest);
+      Object.assign(actions, { command: 'tea', testing: 'boba', passed: 'stretch', failed: 'cheekRub' });
+      tick(8100);
+      notify(17, 'codex', 'command', 1, 0);
+      check(requests.at(-1) === 'tea', 'Command action ignored');
+      canvas.dispatchEvent(new Event('pointerenter'));
+      check(overlay.some(s => s.includes('最近发起命令')), 'Missing command activity on hover');
+      emit('pet-input', { kind: 'activity' });
+      tick(8100);
+      notify(18, 'codex', 'testing', 1, 0);
+      check(overlay.some(s => s.includes('最近发起测试')) && requests.at(-1) === 'boba',
+        'Test activity did not replace command activity');
+      emit('pet-input', { kind: 'activity' });
+      tick(1200);
+      notify(19, 'claude', 'attention', 1, 2);
+      check(announcement.textContent.includes('待确认'), 'Missing approval before mode change');
+      // Release the previous action before expecting another one. The full
+      // desktop intentionally ignores motion requests while a menu pose is busy.
+      emit('pet-input', { kind: 'activity' });
+      tick(1200);
+      wearing('一二');
+      preferences.actionsOnly = true;
+      overlay.length = 0;
+      notify(20, 'claude', null, 1, 2);
+      canvas.dispatchEvent(new Event('pointerleave'));
+      canvas.dispatchEvent(new Event('pointerenter'));
+      let resultReactions = 0;
+      const onResult = () => resultReactions++;
+      canvas.addEventListener('pet-ai-result', collectRequest);
+      canvas.addEventListener('pet-ai-result', onResult);
+      const beforeSilentRequest = requests.length;
+      notify(21, 'claude', 'attention', 1, 3);
+      notify(22, 'codex', 'passed', 1, 3);
+      check(!announcement.textContent && !overlay.length && resultReactions === 0
+        && requests.length === beforeSilentRequest + 1 && requests.at(-1) === 'boba',
+        'Overlay leaked in actions-only mode or a report displaced an approval');
+      emit('pet-input', { kind: 'activity' });
+      tick(1200);
+      preferences.actionsOnly = false;
+      notify(23, 'claude', null, 1, 3);
+      check(overlay.includes('3') && overlay.some(s => s.includes('3 项待确认')), 'Lost pending approvals on mode toggle');
+      canvas.dispatchEvent(new Event('pointerleave'));
+      notify(24, 'claude', 'resume', 1, 0);
+      const beforeReports = requests.length;
+      notify(25, 'codex', 'passed', 0, 0);
+      check(announcement.textContent === 'Codex 验收通过' && requests.at(-1) === 'stretch', 'Explicit success missing');
+      notify(26, 'codex', 'checkfailed', 0, 0);
+      check(announcement.textContent === 'Codex 验收未通过' && requests.at(-1) === 'cheekRub', 'Check failure missing');
+      notify(27, 'codex', 'runfailed', 0, 0);
+      check(announcement.textContent === 'Codex 本轮失败', 'Codex CLI error was not distinguished from check failure');
+      check(resultReactions === 3 && requests.slice(beforeReports).join() === 'stretch,cheekRub,cheekRub',
+        'Each report must deliver one result action with no separate stop or duplicate');
+      canvas.removeEventListener('pet-ai-result', onResult);
+      preferences.actionsOnly = true;
+      preferences.reactions = false;
+      notify(28, 'codex', 'end', 0, 0);
+      check(announcement.textContent === 'Codex 本轮已结束', 'Disabling actions left text hidden');
+      notify(29, 'codex', null, 0, 0);
+      preferences.team = true;
+      notify(30, 'codex', 'attention', 1, 0);
+      notify(31, 'codex', 'start', 2, 0);
+      check(announcement.textContent === 'Codex 等你确认', 'A parallel session displaced a transient prompt');
+      notify(32, 'codex', 'end', 1, 0);
+      check(announcement.textContent === 'Codex 等你确认', 'A parallel stop displaced a transient prompt');
+      tick(5100);
+      check(!announcement.textContent, 'Parallel activity extended a transient prompt');
+      notify(33, 'codex', 'attention', 1, 0);
+      notify(34, 'codex', 'start', 1, 0);
+      check(!announcement.textContent, 'A new turn retained its old transient prompt');
+      emit('pet-ai-status', {
+        revision: 36, preferences, notice: { tool: 'claude', kind: 'attention' },
+        codex: { active: 1, pending: 1 }, claude: { active: 1, pending: 1 },
+      });
+      check(announcement.textContent === '还有 2 项待确认', 'Missing two-tool approval summary');
+      notify(36, 'codex', 'resume', 1, 1);
+      check(!announcement.textContent && overlay.at(-1) === '1', 'Stale count after the other tool resumed');
+      emit('pet-ai-status', {
+        revision: 38, preferences, notice: { tool: 'claude', kind: 'attention' },
+        codex: { active: 1, pending: 0 }, claude: { active: 1, pending: 2 },
+      });
+      emit('pet-ai-status', {
+        revision: 39, preferences, notice: { tool: 'claude', kind: 'start' },
+        codex: { active: 1, pending: 0 }, claude: { active: 2, pending: 2 },
+      });
+      check(announcement.textContent === '还有 2 项待确认', 'A parallel session displaced a counted prompt');
+      notify(39, 'codex', null, 0, 0);
+      tick(8100);
+      preferences.reactions = true;
+      preferences.team = false;
+      Object.assign(actions, { start: 'aiThink', typing: 'aiType', command: 'aiType', testing: 'aiType',
+        attention: 'aiRaise', end: 'none', passed: 'aiCelebrate', failed: 'aiFrustrated' });
+      const initialCount = requests.length;
+      let stops = 0;
+      const countStops = () => stops++;
+      canvas.addEventListener('pet-ai-stop', countStops);
+      notify(40, 'codex', 'start', 1, 0);
+      tick(100);
+      notify(41, 'codex', 'typing', 1, 0);
+      notify(42, 'codex', 'testing', 1, 0);
+      notify(43, 'claude', 'attention', 1, 1);
+      notify(44, 'codex', 'passed', 1, 1);
+      check(requests.slice(initialCount).join() === 'aiThink,aiType,aiRaise', 'Missed first work or displaced approval: ' + requests.slice(initialCount).join());
+      notify(45, 'claude', 'resume', 1, 0);
+      check(stops === 1, 'Resolved approval did not release its pose');
+      notify(46, 'codex', 'end', 0, 0);
+      check(requests.length === initialCount + 3, 'Normal Stop triggered a result');
+      notify(47, 'codex', 'passed', 0, 0);
+      notify(48, 'codex', 'runfailed', 0, 0);
+      check(requests.slice(-2).join() === 'aiCelebrate,aiFrustrated', 'Explicit results lost their motions');
+      preferences.reactions = false;
+      notify(49, 'codex', null, 0, 0);
+      check(stops === 2, 'Disabling reactions left a pose running');
+      canvas.removeEventListener('pet-ai-stop', countStops);
+      // A Space change can hide WebKit before the permission request arrives.
+      // In actions-only mode this gesture is the entire notification.
+      preferences.reactions = preferences.actionsOnly = true;
+      const originalNow = Date.now;
+      Date.now = () => now;
+      let revision = 50;
+      const prompt = (kind, pending) => notify(revision++, 'claude', kind, 0, pending);
+      const occlude = () => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      const uncover = () => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      try {
+        const count = requests.length;
+        const expected = count + Number(mac);
+        occlude();
+        prompt('attention', 1);
+        tick(250);
+        check(requests.length === count, 'Played an approval while WebKit was hidden');
+        if (mac) emit('pet-exposed', true);
+        uncover();
+        check(requests.length === expected && (!mac || requests.at(-1) === 'aiRaise') && !announcement.textContent,
+          'Lost or repeated an approval across native exposure and WebKit reveal');
+        prompt('resume', 0);
+        occlude();
+        prompt('attention', 1);
+        prompt('resume', 0);
+        uncover();
+        occlude();
+        prompt('attention', 1);
+        tick(3100);
+        uncover();
+        prompt('resume', 0);
+        emit('pet-visible', false);
+        prompt('attention', 1);
+        emit('pet-visible', true);
+        prompt('resume', 0);
+        check(requests.length === expected, 'Replayed a resolved, expired or explicitly hidden approval');
+        // A second tool can ask and finish while the first is still waiting.
+        occlude();
+        notify(revision++, 'codex', 'attention', 1, 0);
+        notify(revision++, 'claude', 'attention', 1, 1);
+        notify(revision++, 'claude', 'resume', 1, 0);
+        tick(1600);
+        uncover();
+        check(requests.length === expected + Number(mac) && (!mac || requests.at(-1) === 'aiRaise'),
+          'Incorrect reaction after one of two tools resumed');
+        occlude();
+        uncover();
+        notify(revision++, 'codex', 'end', 0, 0);
+        occlude();
+        notify(revision++, 'codex', 'testing', 1, 0);
+        uncover();
+        occlude();
+        prompt('attention', 1);
+        preferences.reactions = false;
+        prompt(null, 1);
+        preferences.reactions = true;
+        prompt(null, 1);
+        uncover();
+        check(requests.length === expected + Number(mac), 'Replayed a seen prompt, routine activity or disabled reaction');
+        // The pending count is 1 in both cases. It matters which request survived.
+        const approval = (kind, pending, pendingRevision, active = 1) => {
+          const seq = ++revision;
+          emit('pet-ai-status', {
+            revision: seq, preferences, notice: kind ? { tool: 'codex', kind } : null,
+            codex: { active, pending, pendingRevision: pendingRevision ?? seq }, claude: { active: 0, pending: 0 },
+          });
+          return seq;
+        };
+        const old = approval('attention', 1);
+        const shown = requests.length;
+        occlude();
+        approval('attention', 2);
+        approval('resume', 1, old);
+        uncover();
+        check(requests.length === shown, 'Resolving the new request replayed a previously visible prompt');
+        occlude();
+        const recent = approval('attention', 2);
+        approval('resume', 1, recent);
+        uncover();
+        check(requests.length === shown + Number(mac), 'Resolving the previous request dropped a new prompt');
+        tick(5100);
+        occlude();
+        approval('attention', 1, recent); // No request ID, the older count did not grow.
+        approval('resume', 0, 0);
+        uncover();
+        check(requests.length === shown + 2 * Number(mac), 'Resolving an older request swallowed a transient prompt');
+        // A different session expires silently while the new Claude prompt is still pending.
+        const beforeExpiry = requests.length;
+        occlude();
+        notify(revision++, 'claude', 'attention', 1, 1);
+        prompt(null, 1);
+        uncover();
+        check(requests.length === beforeExpiry + Number(mac), 'Silent expiry discarded an unrelated approval');
+        prompt('resume', 0);
+        occlude();
+        prompt('attention', 1);
+        prompt(null, 0);
+        uncover();
+        check(requests.length === beforeExpiry + Number(mac), 'A cleared approval survived a silent update');
+        // One of two sessions of the same tool expires. The count is identical
+        // in both cases, but only a request first seen while hidden can replay.
+        const earlier = approval('attention', 1);
+        const seenBefore = requests.length;
+        occlude();
+        approval('attention', 2, undefined, 2);
+        approval(null, 1, earlier);
+        uncover();
+        check(requests.length === seenBefore, 'Silent expiry replayed the older approval');
+        occlude();
+        const newer = approval('attention', 2, undefined, 2);
+        approval(null, 1, newer);
+        uncover();
+        check(requests.length === seenBefore + Number(mac), 'Silent expiry lost the newer approval');
+      } finally {
+        delete document.hidden;
+        Date.now = originalNow;
+      }
+      // Without a paired renderer, overlapping work still reaches the single
+      // action selected for the original event. End is not a success report.
+      notify(revision++, 'codex', null, 0, 0);
+      preferences.team = true;
+      preferences.actionsOnly = false;
+      actions.end = 'tea';
+      tick(8100);
+      const beforeGroup = requests.length;
+      notify(revision++, 'codex', 'start', 2, 0);
+      notify(revision++, 'codex', 'testing', 2, 0);
+      notify(revision++, 'codex', 'end', 1, 0);
+      notify(revision++, 'codex', 'end', 0, 0);
+      check(requests.slice(beforeGroup).join() === 'aiThink,aiType,tea'
+        && announcement.textContent === 'Codex 本轮已结束', 'Missing single fallback after a group event');
+      preferences.reactions = preferences.team = false;
+      notify(revision++, 'codex', null, 0, 0);
+      emit('pet-input', { kind: 'activity' });
+      tick(1500);
+      canvas.removeEventListener('pet-ai-result', collectRequest);
+      canvas.removeEventListener('pet-ai-action', collectRequest);
+      ctx.fillText = fillText;
+      wearing('一二');
       const stale = current().generation;
       music(true);
       const caps = [...document.querySelectorAll('#key-projections canvas')];
@@ -1130,6 +1480,13 @@ async function runTests(port, baseUrl) {
       core: {
         async invoke(cmd, args) {
           window.__mockState.invokes.push({ cmd, args });
+          if (cmd === 'ai_status' || cmd === 'set_ai_preferences' || cmd === 'clear_ai_sessions') {
+            window.__mockState.ai = args?.preferences ?? window.__mockState.ai ??
+              { codex: false, claude: false, reactions: false, team: false,
+                actionsOnly: false, actions: { start: 'aiThink', typing: 'aiType', command: 'aiType', testing: 'aiType',
+                  attention: 'aiRaise', end: 'none', passed: 'aiCelebrate', failed: 'aiFrustrated' } };
+            return { preferences: window.__mockState.ai };
+          }
           if (cmd === 'get_pet_settings') {
             return {
               appVersion: '0.3.0',
@@ -1236,6 +1593,49 @@ async function runTests(port, baseUrl) {
       };
     `);
     assert(initial.panelVisible, 'Desktop settings pack panel should be visible');
+    const ai = await evalJson(`
+      const panel = document.querySelector('#ai-settings');
+      const controls = [...panel.querySelectorAll('input')];
+      const bindings = document.querySelector('#ai-actions');
+      const choices = [...bindings.querySelectorAll('select')];
+      const off = controls.every(input => !input.checked) && bindings.hidden && controls[2].disabled;
+      controls[0].click();
+      await Promise.resolve();
+      controls[1].click();
+      await Promise.resolve();
+      controls[0].click();
+      await Promise.resolve();
+      controls[2].click();
+      await Promise.resolve();
+      const only = panel.querySelector('[data-ai="actionsOnly"]');
+      const valid = !bindings.hidden && !only.disabled && document.documentElement.scrollWidth <= document.documentElement.clientWidth
+        && choices.every(s => [...s.options].filter(o => o.value.startsWith('ai')).every(o => o.text.startsWith('自动 · ')))
+        && choices.map(s => s.value).join() === 'aiThink,aiType,aiType,aiType,aiRaise,none,aiCelebrate,aiFrustrated'
+        && choices.every(s => [...s.options].map(o => o.value).join() === 'none,aiThink,aiType,aiRaise,aiCelebrate,aiFrustrated,tea,boba,cola,noodle,drumstick,cookie,cheekRub,stretch,whistle');
+      only.click();
+      await Promise.resolve();
+      const attention = panel.querySelector('[data-ai-action="attention"]');
+      for (const [kind, value] of [['start', 'cola'], ['passed', 'cookie']]) {
+        const item = panel.querySelector('[data-ai-action="' + kind + '"]');
+        item.value = value;
+        item.dispatchEvent(new Event('change'));
+        await Promise.resolve();
+        if (window.__mockState.ai.actions[kind] !== value) return false;
+      }
+      attention.value = 'boba';
+      attention.dispatchEvent(new Event('change'));
+      await Promise.resolve();
+      controls[2].click();
+      await Promise.resolve();
+      const saved = bindings.hidden && only.disabled && window.__mockState.ai.actionsOnly
+        && window.__mockState.ai.actions.attention === 'boba';
+      panel.querySelector('button').click();
+      await Promise.resolve();
+      return off && valid && saved && attention.value === 'boba' && !panel.hidden
+        && !controls[0].checked && controls[1].checked && !controls[2].disabled
+        && window.__mockState.invokes.at(-1).cmd === 'clear_ai_sessions';
+    `);
+    assert(ai, 'AI settings should default off, preserve the other tool, and support clearing');
     const powerToggle = await evalJson(`
       const input = document.querySelector('input[name="powerSaving"]');
       if (!input?.getClientRects().length || input.checked) return false;
@@ -1551,11 +1951,13 @@ async function runTests(port, baseUrl) {
 
   await checkPetHost(port, baseUrl);
   results.push('desktop-main-vector-lifecycle');
-  await withPage(port, 600, 550, '(' + installPetMock.toString() + ')(null)', async ({ goto, evalJson }) => {
-    await goto(baseUrl + '/index.html');
-    await evalJson('return window.runPetChecks()');
-  });
-  results.push('desktop-main-headphone-lifecycle');
+  for (const mac of [false, true]) {
+    await withPage(port, 600, 550, '(' + installPetMock.toString() + ')(null,' + mac + ')', async ({ goto, evalJson }) => {
+      await goto(baseUrl + '/index.html');
+      await evalJson('return window.runPetChecks()');
+    });
+    results.push(mac ? 'desktop-main-macos-exposure' : 'desktop-main-headphone-lifecycle');
+  }
   return results;
 }
 

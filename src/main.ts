@@ -178,8 +178,7 @@ type RestReminder =
   | { phase: 'closing'; rubbingElapsedMs: number; stretch: boolean }
   | { phase: 'stretching' };
 
-const shortIdleActions = {
-  ...aiAnimations,
+const builtinShortIdleActions = {
   tea: { durationMs: teaDurationMs },
   boba: { durationMs: bobaDurationMs },
   cola: { durationMs: colaDurationMs },
@@ -196,10 +195,20 @@ const shortIdleActions = {
     nextFrameIn: (elapsedMs: number) => nosePickNextFrameIn(elapsedMs, deskIdleFrameMs),
   },
 };
-type ShortIdleKind = keyof typeof shortIdleActions;
+type ShortIdleKind = keyof typeof builtinShortIdleActions | AiAction;
+
+function shortIdleAction(
+  kind: string,
+): { readonly durationMs: number; readonly nextFrameIn?: (elapsedMs: number) => number } | undefined {
+  if (isAiAction(kind)) return aiAnimations[kind];
+  if (Object.prototype.hasOwnProperty.call(builtinShortIdleActions, kind)) {
+    return builtinShortIdleActions[kind as keyof typeof builtinShortIdleActions];
+  }
+  return undefined;
+}
 
 function isShortIdle(kind: string): kind is ShortIdleKind {
-  return Object.prototype.hasOwnProperty.call(shortIdleActions, kind);
+  return shortIdleAction(kind) !== undefined;
 }
 
 function randomShortIdleDelay(): number {
@@ -1009,8 +1018,8 @@ async function startBearScene(
       return;
     }
 
-    if (isShortIdle(activeIdle.kind)) {
-      const action = shortIdleActions[activeIdle.kind]!;
+    const action = shortIdleAction(activeIdle.kind);
+    if (action) {
       const elapsed = now - activeIdle.startedAt;
       const remaining = action.durationMs - elapsed;
       if (remaining <= 0) {
@@ -1018,7 +1027,7 @@ async function startBearScene(
         scheduleMotion();
         return;
       }
-      if ('nextFrameIn' in action) {
+      if (action.nextFrameIn) {
         armIdleTimer(now, action.nextFrameIn(elapsed));
         return;
       }

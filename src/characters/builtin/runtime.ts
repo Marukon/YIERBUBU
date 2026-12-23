@@ -2,7 +2,8 @@ import {
   drawBearScene, drawSceneChair, releaseInteractionLayers,
   type Character, type HeadHitArea, type PawMotion, type Workstation,
 } from '../../bearScene';
-import { aiAnimations } from '../../aiMotion';
+import { aiAnimations, registerAiAnimations } from '../../aiMotion';
+import { builtinAiAnimations } from '../../aiVectorActions';
 import { drawCheekPinchFrame } from '../../cheekPinch';
 import { drawCheekRubFrame } from '../../cheekRub';
 import { drawCharacterSwitch, switchHoldUntil } from '../../characterSwitch';
@@ -25,6 +26,8 @@ import type {
 } from '../types';
 import { BUILTIN_BUBU_ACTIONS, BUILTIN_HANDOFFS, BUILTIN_YIER_ACTIONS } from './actions';
 import { BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER, BUILTIN_PACK_ID } from './catalog';
+
+registerAiAnimations(builtinAiAnimations);
 
 const fishingCycleStartMs = fishingEnterMs * fishingHandoff;
 const fishingEntryOffsetMs = 62;

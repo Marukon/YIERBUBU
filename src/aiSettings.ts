@@ -5,7 +5,7 @@ import { BUILTIN_BUBU_ACTIONS, BUILTIN_YIER_ACTIONS } from './characters/builtin
 // Saved values identify the intent, even when a character uses a fallback.
 const reactions = [
   ['aiThink', '思考'], ['aiType', '工作'], ['aiRaise', '提醒'],
-  ['aiCelebrate', '庆祝'], ['aiFrustrated', '失落'],
+  ['aiCelebrate', '庆祝'], ['aiCrazy', '抓狂'],
 ] as const;
 
 export async function loadAiSettings() {

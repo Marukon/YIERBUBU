@@ -9,7 +9,7 @@ const fallback = {
   aiType: 'boba',
   aiRaise: 'whistle',
   aiCelebrate: 'cola',
-  aiFrustrated: 'cheekRub',
+  aiCrazy: 'cheekRub',
   teamCode: null,
   teamReview: null,
   teamHighFive: null,
@@ -20,13 +20,20 @@ export interface AiDeskPose { kind: AiAction; elapsedMs: number }
 
 export interface AiAnimation {
   readonly durationMs: number;
+  readonly nextFrameIn?: (elapsedMs: number) => number;
   readonly description: string;
   draw(ctx: CanvasRenderingContext2D, pose: AiDeskPose, character: Character,
     workstation: Workstation, worn: WornHeadphones, frame: MemberFrame): HeadHitArea | null;
 }
 
-// Built-in artwork is opt-in per slot. See docs/ai-actions.md.
-export const aiAnimations: Readonly<Partial<Record<AiAction, AiAnimation>>> = {};
+// Keep aiMotion.ts free of Canvas/DOM globals so Node-side checks can import it directly.
+// Built-in artwork registers into this table from src/characters/builtin/runtime.ts before main.ts reads it.
+const registry: Partial<Record<AiAction, AiAnimation>> = {};
+export const aiAnimations: Readonly<Partial<Record<AiAction, AiAnimation>>> = registry;
+
+export function registerAiAnimations(entries: Partial<Record<AiAction, AiAnimation>>): void {
+  Object.assign(registry, entries);
+}
 
 export function isAiAction(kind: string): kind is AiAction {
   return Object.prototype.hasOwnProperty.call(fallback, kind);

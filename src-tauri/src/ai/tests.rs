@@ -33,12 +33,19 @@ fn dedicated_reactions_round_trip_without_overwriting_saved_choices() {
     assert!(!default.codex && !default.claude && !default.reactions);
     let expected = serde_json::json!({
         "start": "aiThink", "typing": "aiType", "command": "aiType", "testing": "aiType",
-        "attention": "aiRaise", "end": "none", "passed": "aiCelebrate", "failed": "aiFrustrated"
+        "attention": "aiRaise", "end": "none", "passed": "aiCelebrate", "failed": "aiCrazy"
     });
     assert_eq!(serde_json::to_value(default.actions).unwrap(), expected);
     let restored: Preferences =
         serde_json::from_value(serde_json::json!({"actions": expected})).unwrap();
     assert_eq!(restored.actions, default.actions);
+
+    let renamed: Preferences =
+        serde_json::from_str(r#"{"actions":{"start":"aiFrustrated"}}"#).unwrap();
+    assert_eq!(
+        serde_json::to_value(renamed.actions).unwrap()["start"],
+        "aiCrazy"
+    );
 
     let saved = serde_json::json!({
         "start": "tea", "typing": "none", "command": "none", "testing": "none",

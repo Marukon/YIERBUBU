@@ -118,7 +118,7 @@ function makeHeadPaths(segments: readonly number[][]): HeadPaths {
 }
 
 // 揉头时共用一二的侧脸。最后两段曲线单独绘制，让布布的下巴线接到肩部。
-const sideHeadSegments = [
+export const sideHeadSegments = [
   [57, 142],
   [47, 137, 44, 125, 49, 111],
   [46, 91, 49, 72, 58, 57],
@@ -129,7 +129,7 @@ const sideHeadSegments = [
   [155, 150, 132, 151, 111, 151],
   [90, 151, 69, 149, 57, 142],
 ];
-const bubuHeadSegments = [
+export const bubuHeadSegments = [
   [78, 149],
   [54, 147, 41, 136, 48, 111],
   [45, 88, 49, 69, 59, 55],

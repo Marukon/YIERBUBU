@@ -34,7 +34,7 @@ try {
   Object.hasOwn = undefined;
   for (const id of ['sleep', 'stretch', 'toString', '__proto__']) assert.equal(isAiAction(id), false);
   for (const [id, fallback] of Object.entries({
-    aiThink: 'tea', aiType: 'boba', aiRaise: 'whistle', aiCelebrate: 'cola', aiFrustrated: 'cheekRub',
+    aiThink: 'tea', aiType: 'boba', aiRaise: 'whistle', aiCelebrate: 'cola', aiCrazy: 'cheekRub',
     teamCode: null, teamReview: null, teamHighFive: null,
   })) {
     assert.equal(isAiAction(id), true);

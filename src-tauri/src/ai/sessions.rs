@@ -28,7 +28,8 @@ pub enum ReactionChoice {
     AiType,
     AiRaise,
     AiCelebrate,
-    AiFrustrated,
+    #[serde(alias = "aiFrustrated")]
+    AiCrazy,
     Tea,
     Boba,
     Cola,
@@ -65,7 +66,7 @@ impl Default for ActionBindings {
             passed: ReactionChoice::AiCelebrate,
             attention: ReactionChoice::AiRaise,
             end: ReactionChoice::None,
-            failed: ReactionChoice::AiFrustrated,
+            failed: ReactionChoice::AiCrazy,
         }
     }
 }

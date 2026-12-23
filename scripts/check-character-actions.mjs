@@ -445,3 +445,83 @@ for (let mask = 0; mask < 8; mask++) {
 }
 
 console.log('PASS B3 action registry, zero/partial/mixed triggers, simulated clock/RNG, animation independence, and builtin parity');
+
+const { TeamSequence, watchTeam } = await loadTsModule('src/aiTeam.ts');
+
+function groupUpdate(active, kind, overrides) {
+  return { enabled: true, active, workers: 0, pending: 0, kind, ...overrides };
+}
+
+for (const kind of ['command', 'typing', 'testing']) {
+  const group = new TeamSequence();
+  assert.equal(group.advance(groupUpdate(1, 'start'), 0), undefined);
+  assert.equal(group.advance(groupUpdate(2, kind), 100), kind === 'testing' ? 'teamReview' : 'teamCode', kind);
+  assert.equal(group.advance(groupUpdate(2, kind), 200000), undefined);
+  const startup = new TeamSequence();
+  assert.equal(startup.advance(groupUpdate(2), 0), undefined);
+  assert.equal(startup.advance(groupUpdate(2, kind), 100), kind === 'testing' ? 'teamReview' : undefined);
+}
+
+for (const kind of ['failed', 'cancel', undefined, 'command']) {
+  // Expiry may be delivered alone or together with an unrelated command.
+  const group = new TeamSequence();
+  const step = (active, kind) => group.advance(groupUpdate(active, kind), 0);
+  assert.equal(step(2, 'start'), 'teamCode');
+  step(1, kind);
+  step(1);
+  assert.equal(step(2, 'testing'), undefined);
+  step(1, 'end');
+  assert.equal(step(0, 'end'), 'skip');
+  assert.equal(step(2, 'start'), 'teamCode');
+}
+
+{
+  const canvas = new EventTarget();
+  const accepted = new Set();
+  const attempts = [];
+  let pose;
+  canvas.addEventListener('pet-ai-team-action', event => {
+    attempts.push(event.detail);
+    if (accepted.has(event.detail)) {
+      pose = event.detail;
+      event.preventDefault();
+    }
+  });
+  canvas.addEventListener('pet-ai-team-stop', () => { pose = undefined; });
+  watchTeam(canvas);
+  const send = (...args) => canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
+    cancelable: true, detail: groupUpdate(...args),
+  }));
+  // No renderer. The host may still play the ordinary actions, including end.
+  assert.equal(send(2, 'start'), true);
+  assert.equal(send(2, 'testing'), true);
+  send(1, 'end');
+  assert.equal(send(0, 'end'), true);
+  assert.deepEqual(attempts, ['teamCode', 'teamReview', 'teamHighFive']);
+  // Partial registration. Only a successful handoff consumes a single action.
+  accepted.add('teamCode');
+  assert.equal(send(2, 'start'), false);
+  send(2);
+  assert.equal(pose, 'teamCode');
+  assert.equal(send(2, 'testing'), true);
+  assert.equal(pose, undefined);
+  send(1, 'end');
+  accepted.add('teamHighFive');
+  assert.equal(send(0, 'end'), false);
+  assert.equal(pose, 'teamHighFive');
+  send(0, undefined, { enabled: false });
+  assert.equal(pose, undefined);
+  // Cooldowns apply only to accepted phases.
+  assert.equal(send(2, 'start'), true);
+  accepted.add('teamReview');
+  assert.equal(send(2, 'testing'), false);
+  send(2);
+  assert.equal(pose, 'teamReview');
+  send(2, 'attention', { pending: 1 });
+  assert.equal(pose, undefined);
+  send(1, 'cancel');
+  assert.equal(send(0, 'end'), false);
+  send(2, 'start', { enabled: false });
+  assert.equal(send(0, 'end'), true);
+}
+console.log('PASS team phases, missing and partial renderers, cooldowns and interruptions');

@@ -929,6 +929,28 @@ function installPetMock(pack, mac = false) {
       tick(1200);
       wearing('一二');
 
+      const group = (active, workers, kind, pending = 0, enabled = true) =>
+        canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
+          cancelable: true, detail: { active, workers, kind, pending, enabled },
+        }));
+      const phases = [];
+      const capturePhase = event => phases.push(event.detail);
+      canvas.addEventListener('pet-ai-team-action', capturePhase);
+      group(1, 0, 'start');
+      check(group(1, 1, 'join'), 'An unavailable pair consumed the solo action');
+      check(group(1, 1, 'testing'), 'An unavailable review consumed the test action');
+      group(1, 0, 'leave');
+      check(group(0, 0, 'end'), 'An unavailable sign-off consumed the end action');
+      check(phases.join() === 'teamCode,teamReview,teamHighFive', 'Lost phases: ' + phases);
+      wearing('一二');
+      group(2, 0, 'start');
+      group(1, 0, 'cancel');
+      check(!group(0, 0, 'end'), 'Cancelled group fell back to an end action');
+      group(2, 0, 'start', 0, false);
+      check(group(0, 0, 'end', 0, false), 'Disabled team option consumed a single end action');
+      canvas.removeEventListener('pet-ai-team-action', capturePhase);
+      wearing('一二');
+
       // Only EarPods should draw white cord cores.
       let cables = 0;
       let cableScale = 0;

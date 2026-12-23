@@ -60,6 +60,7 @@ import { headphonePreference, type SavedAccessoryState } from './accessories';
 import { aiAnimations, isAiAction, isTeamAction, resolveAiAction, type AiAction } from './aiMotion';
 import { actionRequiresHeadphonesOff, HeadphoneController } from './headphoneState';
 import { MusicMotion, musicPose } from './musicMotion';
+import { watchTeam } from './aiTeam';
 
 // 按键进度从 0 到 1。重敲时只需抬到接触点上方，不必整只爪子收回。
 const contactProgress = 0.75;
@@ -1706,6 +1707,8 @@ async function startBearScene(
     render();
     scheduleMotion();
   }
+
+  if (petWindow) watchTeam(canvas);
 
   function recordActivity(): void {
     if (!inputEnabled) return;

@@ -1,20 +1,16 @@
 import { bearToScene, colors, drawBearScene, drawWorkstation, ink, type Character, type Workstation } from './bearScene';
 import { clamp, easeOutCubic, smoothStep } from './drawUtils';
 import { exitFrames } from './exitPoses';
+import {
+  exitMotionAt, frameDurationMs, prepMs, startFrame, trembleFrame, type ExitMotion,
+} from './exitMotion';
 import { drawKeyboard } from './keyboard';
 import { drawMouse } from './mouse';
 
 // 还原 697.gif（一二）与 698.gif（布布）的「蹬桌下班」退场动作：
 // 0–160ms 静默态实心微沉起势 + 皱眉，160–2700ms 播放 #3–#23 蹬远旋转退场，
 // 并在 #9 蹬桌瞬间同步触发键盘被蹬走滑动，#10 起以纯矢量笔触绘制「下班」。
-export const exitMs = 2_700;
-
-const startFrame = 3;
-const endFrame = 23;
-const trembleFrame = 6;
-const kickFrame = 9;
-const prepMs = 160;
-const frameDurationMs = (exitMs - prepMs) / (endFrame - startFrame + 1);
+export { exitMs } from './exitMotion';
 
 const gifScale = 2.06;
 const originX = 96;
@@ -66,10 +62,31 @@ function drawTransitionBrows(ctx: CanvasRenderingContext2D): void {
   ctx.restore();
 }
 
+// 双人构图中原画上边界在画面内部，补齐转身时被裁掉的耳尖。轮子始终藏在桌后。
+function clipDeskPose(ctx: CanvasRenderingContext2D, frame: number, isBubu: boolean, chairBottom: number): void {
+  ctx.beginPath();
+  ctx.rect(0, -60, 640, chairBottom + 68);
+  ctx.clip();
+  ctx.fillStyle = ink;
+  if (frame === 13) {
+    ctx.fill(new Path2D('M503 0 Q516 -5 529 0 V3 H503Z'));
+  } else if (frame === 14) {
+    ctx.fill(new Path2D('M329 0 Q353 -22 378 0 V3 H329Z'));
+    if (isBubu) {
+      ctx.fill(new Path2D('M435 0 Q465 -33 496 0 V3 H435Z'));
+      ctx.fillStyle = colors.布布.fur;
+      ctx.fill(new Path2D('M446 0 Q466 -17 486 0 V2 H446Z M337 0 Q352 -9 366 0 V1 H337Z'));
+    } else {
+      ctx.fill(new Path2D('M443 0 Q465 -20 487 0 V3 H443Z'));
+    }
+  }
+}
+
 function drawExitPose(
   ctx: CanvasRenderingContext2D,
   character: Character,
   rawFrame: number,
+  atDesk: boolean,
 ): void {
   const isBubu = character === '布布';
   // #22、#23 角色已离开画面，桌面和文字继续播放。
@@ -83,6 +100,7 @@ function drawExitPose(
   ctx.save();
   ctx.translate(originX + exitSlideX, originY);
   ctx.scale(poseScale, poseScale);
+  if (atDesk) clipDeskPose(ctx, Math.floor(rawFrame), isBubu, frame.chairBottom);
   ctx.fillStyle = ink;
   ctx.fill(pose.outline, 'evenodd');
   ctx.fillStyle = colors[character].fur;
@@ -111,7 +129,7 @@ function drawExitPose(
   shell.addColorStop(1, isBubu ? '#796764' : '#f2b3b5');
   ctx.fillStyle = shell;
   ctx.fill(isBubu && frame.bubuChair ? frame.bubuChair : frame.chair);
-  if (pose.base) {
+  if (pose.base && !atDesk) {
     ctx.fillStyle = '#d4cecc';
     ctx.fill(pose.base);
   }
@@ -143,30 +161,13 @@ function drawXiabanText(ctx: CanvasRenderingContext2D, rawFrame: number): void {
 
 function drawKickedWorkstation(
   ctx: CanvasRenderingContext2D,
-  rawFrame: number,
+  { brace, tremble, kick }: ExitMotion,
   character: Character,
   { pressDepths, mouse, devicesFacePet, keyboardLayout }: Workstation,
 ): void {
-  const isBubu = character === '布布';
-  let kbDx = 0;
-  let kbDy = 0;
-  let kbRot = 0;
-  let mouseDx = 0;
-  let mouseDy = 0;
-
-  if (rawFrame >= trembleFrame && rawFrame < kickFrame) {
-    const p = (rawFrame - trembleFrame) / (kickFrame - trembleFrame);
-    const tremble = Math.sin(p * Math.PI * 5) * 1.4;
-    kbDx = -2 * p + tremble * 0.5;
-    kbDy = 2 * p + tremble * 0.4;
-  } else if (rawFrame >= kickFrame) {
-    const kick = easeOutCubic((rawFrame - kickFrame) / 4.2);
-    kbDx = -2 - 34 * kick;
-    kbDy = 2 + 22 * kick;
-    kbRot = (-6.5 * kick * Math.PI) / 180;
-    mouseDx = -12 * kick;
-    mouseDy = 7 * kick;
-  }
+  const kbDx = -2 * brace + tremble * 0.5 - 34 * kick;
+  const kbDy = 2 * brace + tremble * 0.4 + 22 * kick;
+  const kbRot = (-6.5 * kick * Math.PI) / 180;
 
   ctx.save();
   ctx.translate(300 + kbDx, 395 + kbDy);
@@ -176,8 +177,24 @@ function drawKickedWorkstation(
   ctx.restore();
 
   ctx.save();
-  ctx.translate(mouseDx, mouseDy);
-  drawMouse(ctx, mouse, !isBubu, devicesFacePet);
+  ctx.translate(-12 * kick, 7 * kick);
+  drawMouse(ctx, mouse, character === '一二', devicesFacePet);
+  ctx.restore();
+}
+
+// 人物和转椅可在不同工位复用。文字和被蹬动的设备由各自的场景绘制。
+export function drawExitingBear(
+  ctx: CanvasRenderingContext2D, { t, rawFrame }: ExitMotion, character: Character, workstation: Workstation,
+  scene: 'desk' | 'exit' = 'exit',
+): void {
+  if (t >= prepMs) {
+    drawExitPose(ctx, character, rawFrame, scene === 'desk');
+    return;
+  }
+  ctx.save();
+  ctx.translate(0, 4 * easeOutCubic(t / prepMs));
+  drawBearScene(ctx, null, null, workstation, character, 'left', noRub, null, undefined, 0);
+  if (t >= 60) drawTransitionBrows(ctx);
   ctx.restore();
 }
 
@@ -187,22 +204,12 @@ export function drawExit(
   character: Character,
   workstation: Workstation,
 ): void {
-  const t = clamp(elapsedMs, 0, exitMs);
-
-  if (t < prepMs) {
-    const p = easeOutCubic(t / prepMs);
-    ctx.save();
-    ctx.translate(0, 4 * p);
-    drawBearScene(ctx, null, null, workstation, character, 'left', noRub, null, undefined, 0);
-    if (t >= 60) drawTransitionBrows(ctx);
-    ctx.restore();
-
+  const motion = exitMotionAt(elapsedMs);
+  drawExitingBear(ctx, motion, character, workstation);
+  if (motion.t < prepMs) {
     drawWorkstation(ctx, workstation, character);
     return;
   }
-
-  const rawFrame = startFrame + (t - prepMs) / frameDurationMs;
-  drawExitPose(ctx, character, rawFrame);
-  drawXiabanText(ctx, rawFrame);
-  drawKickedWorkstation(ctx, rawFrame, character, workstation);
+  drawXiabanText(ctx, motion.rawFrame);
+  drawKickedWorkstation(ctx, motion, character, workstation);
 }

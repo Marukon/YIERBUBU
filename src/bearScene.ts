@@ -803,15 +803,33 @@ const keyBend = { rest: 0.28, lift: 0.14, press: 0.08, across: 0.06 };
 const mouseBend = { rest: 0.15, lift: 0.10, press: 0.08 };
 const aRestPoint = sceneToBear.transformPoint(referenceKeyPoint(0));
 
-function pawPaths(pose: PawPose, overlap: number, music = 0): Silhouette {
-  const { palm, shoulder, outerControl, innerShoulder, innerControl, chest, angle, palmRadius } = pose;
+function wristPoints(pose: PawPose) {
+  const { palm, angle, palmRadius } = pose;
   const across = { x: Math.cos(angle), y: Math.sin(angle) };
   const back = { x: across.y, y: -across.x };
   const outer = offset(palm, across, -palmRadius);
   const inner = offset(palm, across, palmRadius);
   const outerWrist = offset(outer, back, pose.outerTangent);
   const innerWrist = offset(inner, back, pose.innerTangent);
+  return { outer, outerWrist, inner, innerWrist, back };
+}
 
+// 离开键盘时沿用当前按键的肩、腕和掌心位置。将半圆爪尖换成与收手动作相同的三次曲线。
+export function typingArmPoints(motion: PawMotion | null, mirrored: boolean) {
+  const pose = posePaw(motion, smoothStep(motion?.swing ?? 0), mirrored, 1.6, sceneToBear);
+  const { shoulder, outerControl, innerShoulder, innerControl, palmRadius } = pose;
+  const { outer, outerWrist, inner, innerWrist, back } = wristPoints(pose);
+  const tangent = -4 * palmRadius / 3;
+  return [
+    shoulder, outerControl, outerWrist, outer,
+    offset(outer, back, tangent), offset(inner, back, tangent), inner,
+    innerWrist, innerControl, innerShoulder,
+  ].map(({ x, y }) => ({ x: mirrored ? 240 - x : x, y }));
+}
+
+function pawPaths(pose: PawPose, overlap: number, music = 0): Silhouette {
+  const { palm, shoulder, outerControl, innerShoulder, innerControl, chest, angle, palmRadius } = pose;
+  const { outer, outerWrist, innerWrist } = wristPoints(pose);
   const arm = new Path2D();
   const underHead = shoulderUnderHead(shoulder, outerControl, overlap, music);
   arm.moveTo(underHead.x, underHead.y);

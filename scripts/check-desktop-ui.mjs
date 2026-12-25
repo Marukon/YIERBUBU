@@ -287,6 +287,17 @@ function installPetMock(pack, mac = false) {
       };
       const requestAction = detail => canvas.dispatchEvent(new CustomEvent('pet-ai-action', { detail }));
       const requestResult = detail => canvas.dispatchEvent(new CustomEvent('pet-ai-result', { detail }));
+      const group = (active, workers, kind, pending = 0, enabled = true) =>
+        canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
+          cancelable: true, detail: { active, workers, kind, pending, enabled },
+        }));
+      const hasYes = () => {
+        const data = ctx.getImageData(180, 70, 220, 165).data;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] === 255 && data[i + 1] === 121 && data[i + 2] === 125 && data[i + 3] === 255) return true;
+        }
+        return false;
+      };
       // A compatible action can start while putting on headphones. Its timer must survive.
       tick(3100);
       check(label().includes('戴上耳机'), 'Startup did not begin putting on headphones');
@@ -816,8 +827,8 @@ function installPetMock(pack, mac = false) {
         delete document.hidden;
         Date.now = originalNow;
       }
-      // Without a paired renderer, overlapping work still reaches the single
-      // action selected for the original event. End is not a success report.
+      // With the paired renderer connected, overlapping work claims teamCode/teamReview/teamHighFive
+      // instead of falling back to single actions, while the end announcement still appears.
       notify(revision++, 'codex', null, 0, 0);
       preferences.team = true;
       preferences.actionsOnly = false;
@@ -825,11 +836,12 @@ function installPetMock(pack, mac = false) {
       tick(8100);
       const beforeGroup = requests.length;
       notify(revision++, 'codex', 'start', 2, 0);
+      check(label().includes('协作'), 'Paired start did not enter teamCode: ' + label());
       notify(revision++, 'codex', 'testing', 2, 0);
       notify(revision++, 'codex', 'end', 1, 0);
       notify(revision++, 'codex', 'end', 0, 0);
-      check(requests.slice(beforeGroup).join() === 'aiThink,aiType,tea'
-        && announcement.textContent === 'Codex 本轮已结束', 'Missing single fallback after a group event');
+      check(requests.length === beforeGroup
+        && announcement.textContent === 'Codex 本轮已结束', 'Paired renderer leaked single fallback');
       preferences.reactions = preferences.team = false;
       notify(revision++, 'codex', null, 0, 0);
       emit('pet-input', { kind: 'activity' });
@@ -943,25 +955,96 @@ function installPetMock(pack, mac = false) {
       tick(1200);
       wearing('一二');
 
-      const group = (active, workers, kind, pending = 0, enabled = true) =>
-        canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
-          cancelable: true, detail: { active, workers, kind, pending, enabled },
-        }));
+      // Advance past the three-minute team cooldown from the earlier reminder check.
+      for (let i = 0; i < 2; i++) {
+        tick(95000);
+        emit('pet-input', { kind: 'activity' });
+        tick(100);
+      }
       const phases = [];
       const capturePhase = event => phases.push(event.detail);
       canvas.addEventListener('pet-ai-team-action', capturePhase);
       group(1, 0, 'start');
-      check(group(1, 1, 'join'), 'An unavailable pair consumed the solo action');
-      check(group(1, 1, 'testing'), 'An unavailable review consumed the test action');
+      check(!group(1, 1, 'join'), 'Built-in teamCode did not claim concurrent session');
+      tick(5200);
+      check(label().includes('协作打字'), 'teamCode did not enter continuous typing: ' + label());
+      // Local user input keeps the pair running without projecting full-size solo keycaps over the partner.
+      emit('pet-input', { kind: 'backgroundKey', code: 'KeyF', down: true });
+      tick(80);
+      check(!document.querySelector('#key-projections').childElementCount, 'Solo key projection leaked into team scene');
+      emit('pet-input', { kind: 'backgroundKey', code: 'KeyF', down: false });
+      tick(80);
+      check(label().includes('协作打字'), 'Local input interrupted teamCode: ' + label());
+      // Background music starting mid-collaboration must not kill teamReview or teamHighFive.
+      music(true);
+      tick(900);
+      check(!group(1, 1, 'testing'), 'Built-in teamReview did not claim first test while music played');
+      tick(400);
+      check(label().includes('协作思考'), 'teamReview did not enter thinking pose: ' + label());
+      tick(2000);
+      check(label().includes('协作打字'), 'teamReview did not return to teamCode typing: ' + label());
+      // Approval prompt raises left host's paw in-place without kicking out the partner.
+      // A silent approval (actions.attention='none') must not leave a stale flag for later actions.
+      group(1, 1, 'attention', 1);
+      tick(100);
+      requestAction('aiType');
+      check(!label().includes('举爪提醒'), 'Stale approval flag triggered raise on unrelated action: ' + label());
+      group(1, 1, 'attention', 1);
+      requestAction('aiRaise');
+      tick(400);
+      check(label().includes('举爪提醒'), 'Approval did not raise left host paw in-place: ' + label());
+      canvas.dispatchEvent(new Event('pet-ai-stop'));
+      tick(5200);
+      check(label().includes('协作打字'), 'Partner did not remain after approval resolved: ' + label());
       group(1, 0, 'leave');
-      check(group(0, 0, 'end'), 'An unavailable sign-off consumed the end action');
+      check(!group(0, 0, 'end'), 'Built-in teamHighFive did not claim normal sign-off while music played');
+      music(false);
+      // Results can arrive before the aligned high-five frame.
+      requestResult('aiCelebrate');
+      tick(350);
+      tick(700);
+      check(hasYes(), 'Missing YES celebration during teamHighFive');
+      tick(3700);
+      check(label().includes('开心庆祝'), 'Verification result during highFive did not play after guest exit: ' + label());
+      tick(3000);
       check(phases.join() === 'teamCode,teamReview,teamHighFive', 'Lost phases: ' + phases);
       wearing('一二');
-      group(2, 0, 'start');
+      // After cooldown expires, disabling headphones mid-team defers take-off until cancelled group exits.
+      for (let i = 0; i < 2; i++) {
+        tick(95000);
+        emit('pet-input', { kind: 'activity' });
+        tick(100);
+      }
+      check(!group(2, 0, 'start'), 'Second teamCode did not start after cooldown');
+      tick(5200);
+      emit('pet-preferences', { ...prefs, accessories: { 'builtin:airpodsMax': { enabled: false } } });
+      tick(200);
+      check(label().includes('协作打字'), 'Disabling headphones mid-team disrupted the pair scene: ' + label());
       group(1, 0, 'cancel');
+      check(label().includes('蹬桌下班'), 'Cancelled team did not kick off exit: ' + label());
       check(!group(0, 0, 'end'), 'Cancelled group fell back to an end action');
+      tick(2800);
+      check(label().includes('摘下耳机'), 'Deferred headphone take-off did not run after guest exit: ' + label());
+      tick(1700);
+      emit('pet-preferences', prefs);
+      tick(2000);
+      wearing('一二');
       group(2, 0, 'start', 0, false);
       check(group(0, 0, 'end', 0, false), 'Disabled team option consumed a single end action');
+      for (let i = 0; i < 2; i++) {
+        tick(95000);
+        emit('pet-input', { kind: 'activity' });
+        tick(100);
+      }
+      group(1, 0, 'start');
+      group(1, 1, 'join');
+      tick(5200);
+      check(label().includes('协作打字'), 'Team did not start before power saving');
+      emit('pet-preferences', { ...prefs, powerSaving: true });
+      check(!label().includes('协作'), 'Windows power saving did not stop team');
+      tick(7000);
+      check(!label().includes('协作'), 'Windows power saving resumed or kept team alive after 7s');
+      emit('pet-preferences', { ...prefs, powerSaving: false });
       canvas.removeEventListener('pet-ai-team-action', capturePhase);
       wearing('一二');
 

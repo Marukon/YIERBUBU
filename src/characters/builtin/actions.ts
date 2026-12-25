@@ -1,3 +1,4 @@
+import { exitMs } from '../../exitMotion';
 import { headStackDurationMs } from '../../headStackMotion';
 import type { ActionRegistration, Handoff } from '../types';
 import { BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER } from './catalog';
@@ -6,7 +7,7 @@ import { BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER } from './catalog';
 // settings, menus, and Node tests can inspect builtin capabilities cleanly).
 export const BUILTIN_TIMINGS = Object.freeze({
   entranceMs: 3_000,
-  exitMs: 2_700,
+  exitMs,
   handoffMs: 4_720,
   idleDelayMs: 2 * 60_000,
   deepSleepIdleMs: 8 * 60_000,

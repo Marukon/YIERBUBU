@@ -88,7 +88,7 @@ function vectorAction(
   };
 }
 
-// Built-in artwork for the five solo slots. Paired team slots remain opt-in.
+// Built-in artwork for the five solo slots. Paired team scenes run via TeamSession.
 export const builtinAiAnimations: Readonly<Partial<Record<AiAction, AiAnimation>>> = {
   aiThink: vectorAction(thinkingDurationMs, thinkingNextFrameIn, '正在托腮思考', drawThinking),
   aiType: {

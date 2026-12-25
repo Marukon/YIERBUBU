@@ -9,8 +9,9 @@ import { drawCheekRubFrame } from '../../cheekRub';
 import { drawCharacterSwitch, switchHoldUntil } from '../../characterSwitch';
 import { smoothStep } from '../../drawUtils';
 import { BEIHAI_BEAR_MODEL_ID, EARPODS_MODEL_ID, resolveAirPodsMaxColor, resolveBeihaiBearColor } from '../../accessories';
-import { drawEntrance, entranceMs } from '../../entrance';
+import { drawEntrance } from '../../entrance';
 import { drawExit, exitHoldUntil, exitMs } from '../../exit';
+import { drawTeamScene } from '../../teamScene';
 import { drawOverEarTransitionFrame, drawEarPodsTransitionFrame } from '../../headphones';
 import { drawHeadStackFrame } from '../../headStack';
 import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from '../../fishing';
@@ -79,7 +80,7 @@ export function createBuiltinPackRuntime(): PackRuntime {
         return [];
       }
       if (frame.transition.kind === 'entrance') {
-        drawEntrance(ctx, Math.min(frame.transition.elapsedMs, entranceMs), character, workstation);
+        drawEntrance(ctx, frame.transition.elapsedMs, character, workstation);
         return [];
       }
       const from = builtinMemberToLegacyCharacter(frame.transition.fromMemberId);
@@ -104,6 +105,20 @@ export function createBuiltinPackRuntime(): PackRuntime {
       return headHitAreaToRegions(
         drawCheekPinchFrame(ctx, workstation, character, frame.cheekPinch, worn),
       );
+    }
+
+    // 2.5 Paired AI collaboration scene (teamCode / teamReview / teamHighFive / guestExit)
+    if (frame.team) {
+      drawTeamScene(ctx, frame.team.snapshot, character, workstation, worn, {
+        leftPaw,
+        rightPaw,
+        headRub: frame.headRub,
+        gazeOffset: frame.gazeOffset,
+        typingOffset: frame.typingOffset,
+        active: frame.team.liveActive,
+        blend: frame.team.liveBlend,
+      });
+      return [];
     }
 
     // 3. Dedicated desk idle renderers

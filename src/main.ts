@@ -61,6 +61,8 @@ import { aiAnimations, isAiAction, isTeamAction, resolveAiAction, type AiAction 
 import { actionRequiresHeadphonesOff, HeadphoneController } from './headphoneState';
 import { MusicMotion, musicPose } from './musicMotion';
 import { watchTeam } from './aiTeam';
+import { TeamSession } from './teamMotion';
+import { partnerOf, teamSceneHoldUntil } from './teamScene';
 
 // 按键进度从 0 到 1。重敲时只需抬到接触点上方，不必整只爪子收回。
 const contactProgress = 0.75;
@@ -484,6 +486,13 @@ async function startBearScene(
     applySceneOpacity();
   }
 
+  function stopAiForLowPower(): void {
+    const hadTeam = teamSession !== null;
+    endTeam();
+    stopAiAction();
+    if (hadTeam && !isHidden()) render();
+  }
+
   if (tauri) {
     const { core } = tauri;
     try {
@@ -492,7 +501,7 @@ async function startBearScene(
       await petWindow?.listen<boolean>('pet-low-power', ({ payload }) => {
         powerEvent = true;
         lowPowerMode = payload;
-        if (lowPowerMode) stopAiAction();
+        if (lowPowerMode) stopAiForLowPower();
         cadence.reset();
       }).catch(console.error);
       const settings = await core.invoke<PetSettings>('get_pet_settings');
@@ -587,6 +596,11 @@ async function startBearScene(
   }
 
   const restoreExternal = startupSelection && startupSelection.packId !== BUILTIN_PACK_ID;
+  let teamSession: TeamSession | null = null;
+  let teamLastPhase: string | null = null;
+  let teamLiveBlend = 0;
+  let teamApprovalAt = -Infinity;
+  let pendingAiAfterTeam: string | null = null;
   let entranceStartedAt: number | null = isHidden() || restoreExternal || !actionRegistry.planEntrance().animate
     ? null : performance.now();
   headphones.initFromPreference(
@@ -697,7 +711,7 @@ async function startBearScene(
   }
 
   function advanceRestReminder(now: number): boolean {
-    if (isHidden() || exitStartedAt !== null || entranceStartedAt !== null) return false;
+    if (isHidden() || exitStartedAt !== null || entranceStartedAt !== null || teamSession !== null) return false;
     if (activeVectorRuntime) {
       if (restReminder?.phase === 'vector') {
         if (restReminder.respondBy === null && now >= restReminder.startedAt + restReminderButtonDelayMs) {
@@ -994,7 +1008,7 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null) return;
+    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || teamSession !== null) return;
 
     if (activeVectorRuntime) {
       // While a timeline is playing drawFrame evaluates new deadlines itself.
@@ -1296,6 +1310,15 @@ async function startBearScene(
         ? deskIdle.pose.impactMs >= earPodsFallMs : deskIdle.pose.swatMs >= headphoneFlightMs;
       if (fallen) headphones.resetToOff();
     }
+    let teamSnapshot = teamSession ? teamSession.advance(now) : null;
+    if (teamSession && !teamSnapshot) {
+      const queued = pendingAiAfterTeam;
+      endTeam(now);
+      if (queued && !isHidden() && exitStartedAt === null && !pendingExit && startSoloAiAction(queued, now)) {
+        deskIdle = currentDeskIdleAt(now);
+        scheduleMotion();
+      }
+    }
     // Resolve idle exits and queued actions before applying deferred headphone preferences.
     // This may be the last scheduled frame after waking from a long idle.
     if (headphones.onBlockerFinished(now, isHeadphonePutOnBlocked())) {
@@ -1306,6 +1329,22 @@ async function startBearScene(
     if (headphones.isTransitioning()) {
       fishingFrameVisible = false;
       hitRegions = runtimeHost.draw(ctx, buildFrame());
+      return;
+    }
+    if (teamSession && teamSnapshot) {
+      const labelKey = `${teamSnapshot.phase}:${teamSnapshot.attentionElapsedMs !== null ? 1 : 0}`;
+      if (labelKey !== teamLastPhase) {
+        teamLastPhase = labelKey;
+        updateSceneLabel();
+      }
+      fishingFrameVisible = false;
+      const liveActive = Boolean(
+        left.pose || right.pose || depths.size > 0 || hasHeldMouseButton() || mouseIdleTimer !== undefined,
+      );
+      hitRegions = runtimeHost.draw(ctx, buildFrame({
+        team: { snapshot: teamSnapshot, liveActive, liveBlend: teamLiveBlend },
+      }));
+      holdUntil = teamSceneHoldUntil(teamSnapshot, teamSession.startedAt);
       return;
     }
     const amount = isFishingVisible(fishing) ? fishing.amount : 0;
@@ -1393,6 +1432,7 @@ async function startBearScene(
     const label = exitStartedAt !== null || pendingExit ? `${character}正在蹬桌下班`
       : entranceStartedAt !== null ? `${character}正在从键盘后粗现`
       : characterSwitch ? `${character}正在交接给${characterSwitch.to}`
+      : teamSession ? `${character}${teamSession.advance(performance.now())?.description ?? '正在和伙伴协作打字'}`
       : headphones.phase === 'puttingOn' ? `${character}正在戴上耳机`
       : headphones.phase === 'takingOff' ? `${character}正在摘下耳机`
       : cheekPinchGesture ? `${character}正在被捏脸`
@@ -1407,6 +1447,17 @@ async function startBearScene(
   function endEntrance(now = performance.now()): void {
     if (entranceStartedAt === null) return;
     entranceStartedAt = null;
+    lastActivityAt = now;
+    updateSceneLabel();
+  }
+
+  function endTeam(now = performance.now()): void {
+    if (!teamSession) return;
+    teamSession = null;
+    teamLastPhase = null;
+    teamLiveBlend = 0;
+    teamApprovalAt = -Infinity;
+    pendingAiAfterTeam = null;
     lastActivityAt = now;
     updateSceneLabel();
   }
@@ -1453,6 +1504,7 @@ async function startBearScene(
       || exitStartedAt !== null
       || pendingExit
       || entranceStartedAt !== null
+      || teamSession !== null
       || activeVectorRuntime !== null
       || characterSwitch !== null
       || selectedCharacter !== character
@@ -1510,7 +1562,7 @@ async function startBearScene(
   function setHeadphonesEnabled(enabled: boolean): void {
     const now = performance.now();
     // 独占动作结束后统一应用最新偏好，避免摘戴耳机抢占动画。
-    if (activeVectorRuntime || interactionMode() === 'locked') {
+    if (activeVectorRuntime || interactionMode() === 'locked' || teamSession !== null) {
       headphones.desired = enabled;
       headphones.pausedForBlocker = enabled;
       return;
@@ -1564,7 +1616,7 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || pendingExit) return;
+    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || pendingExit || teamSession !== null) return;
 
     const now = performance.now();
     if (activeVectorRuntime) {
@@ -1628,6 +1680,32 @@ async function startBearScene(
     scheduleMotion();
   }
 
+  function startSoloAiAction(requested: string, now: number): boolean {
+    const slot = isAiAction(requested) ? requested : undefined;
+    if (slot && isTeamAction(slot)) return false;
+    const kind = slot ? resolveAiAction(slot) : requested;
+    if (!kind || !isShortIdle(kind)) return false;
+    const current = activeIdle?.aiRequest;
+    const wakeIdle = activeIdle?.mode === 'normal' && !isShortIdle(activeIdle.kind);
+    const replaceIdle = wakeIdle || current !== undefined;
+    if (reducedMotion.matches || lowPowerMode || !inputEnabled || isHeadphonePutOnBlocked(replaceIdle)
+      || isInteractionBlocked() || music.active || pendingKeyTap || headRub.amount
+      || inputs.size || typingReady || mouseSwing || hasHeldMouseButton()
+      || (headphones.isVisiblyWorn() && actionRequiresHeadphonesOff(kind))) return false;
+    if (current) {
+      if (current === requested || slot === 'aiThink') return false;
+      if (slot === 'aiType' && isAiAction(current) && current !== 'aiThink') return false;
+    }
+    if (!isAiAction(kind)) {
+      const binding = actionRegistry.findMenuAction(kind);
+      if (!binding || requiresCompletion(binding.action)) return false;
+    }
+    if (!requestStartIdle(kind, now, false, slot ?? kind)) return false;
+    if (wakeIdle) lastActivityAt = now;
+    scheduleIdleTick(now);
+    return true;
+  }
+
   // Track the requested slot separately from the actual idle. An approval can
   // interrupt an automatic fallback, but never the same action chosen manually.
   function playAiAction(event: Event): void {
@@ -1636,38 +1714,70 @@ async function startBearScene(
     const slot = isAiAction(requested) ? requested : undefined;
     const team = slot !== undefined && isTeamAction(slot);
     if (team !== (event.type === 'pet-ai-team-action')) return;
-    const kind = slot ? resolveAiAction(slot) : requested;
-    if (!kind || !isShortIdle(kind)) return;
     const now = performance.now();
-    const current = activeIdle?.aiRequest;
-    const wakeIdle = activeIdle?.mode === 'normal' && !isShortIdle(activeIdle.kind);
-    const playingTeam = current !== undefined && isTeamAction(current);
-    const replaceIdle = wakeIdle || current !== undefined;
-    if (reducedMotion.matches || lowPowerMode || !inputEnabled || isHeadphonePutOnBlocked(replaceIdle)
-      || isInteractionBlocked() || music.active || pendingKeyTap || headRub.amount
-      || inputs.size || typingReady || mouseSwing || hasHeldMouseButton()
-      || (headphones.isVisiblyWorn() && actionRequiresHeadphonesOff(kind))) return;
     if (team) {
-      if (!current && now - lastActivityAt < 2000) return;
-      if (current === 'teamHighFive' || (current && !playingTeam && current !== 'aiThink' && current !== 'aiType')) return;
-    } else if (playingTeam) {
-      // Check the result's binding below before replacing the current pair.
-      if (event.type !== 'pet-ai-result') return;
-    } else if (current) {
-      if (current === requested || slot === 'aiThink') return;
-      if (slot === 'aiType' && isAiAction(current) && current !== 'aiThink') return;
+      if (reducedMotion.matches || lowPowerMode || !inputEnabled || isHidden() || pendingExit
+        || exitStartedAt !== null || entranceStartedAt !== null || characterSwitch !== null
+        || selectedCharacter !== character || headphones.isTransitioning()) return;
+      if (slot === 'teamCode') {
+        if ((teamSession && !teamSession.isStopping) || restReminder !== null || music.active) return;
+        if (isInteractionBlocked() || headRub.amount || cheekPinch.amount || pendingKeyTap) return;
+        if (activeIdle && activeIdle.mode !== 'normal') return;
+        if (activeIdle) beginIdleExit(now);
+        idleExit = null;
+        pendingSleep = false;
+        clearKeyProjections();
+        clearMouseClickEffects();
+        teamSession = new TeamSession(partnerOf(character), now);
+        teamLastPhase = 'entering:0';
+        teamLiveBlend = 0;
+        teamApprovalAt = -Infinity;
+        pendingAiAfterTeam = null;
+        event.preventDefault();
+        updateSceneLabel();
+        render();
+        scheduleMotion();
+        return;
+      }
+      if (slot === 'teamReview') {
+        teamApprovalAt = -Infinity;
+        if (teamSession && teamSession.triggerReview(now)) {
+          event.preventDefault();
+          updateSceneLabel();
+          render();
+          scheduleMotion();
+        }
+        return;
+      }
+      if (slot === 'teamHighFive') {
+        teamApprovalAt = -Infinity;
+        if (teamSession && teamSession.triggerHighFive(now)) {
+          event.preventDefault();
+          updateSceneLabel();
+          render();
+          scheduleMotion();
+        }
+        return;
+      }
+      return;
     }
-    if (!isAiAction(kind)) {
-      const binding = actionRegistry.findMenuAction(kind);
-      if (!binding || requiresCompletion(binding.action)) return;
+    if (teamSession) {
+      if (teamSession.isStopping || (teamSession.isHighFivePendingOrPlaying && event.type === 'pet-ai-result')) {
+        pendingAiAfterTeam = requested;
+      } else if (now - teamApprovalAt <= 50 && event.type === 'pet-ai-action') {
+        teamApprovalAt = -Infinity;
+        if (teamSession.triggerAttention(now)) {
+          updateSceneLabel();
+          render();
+          scheduleMotion();
+        }
+      }
+      return;
     }
-    if (!requestStartIdle(kind, now, false, slot ?? kind)) return;
-    // Only an accepted paired action suppresses the normal single response.
-    if (team) event.preventDefault();
-    if (wakeIdle) lastActivityAt = now;
-    scheduleIdleTick(now);
-    render();
-    scheduleMotion();
+    if (startSoloAiAction(requested, now)) {
+      render();
+      scheduleMotion();
+    }
   }
 
   if (petWindow) {
@@ -1675,13 +1785,36 @@ async function startBearScene(
     canvas.addEventListener('pet-ai-result', playAiAction);
     canvas.addEventListener('pet-ai-team-action', playAiAction);
     canvas.addEventListener('pet-ai-stop', () => {
-      if (activeIdle?.aiRequest && !isTeamAction(activeIdle.aiRequest)) stopAiAction();
+      pendingAiAfterTeam = null;
+      teamApprovalAt = -Infinity;
+      if (teamSession) {
+        teamSession.clearAttention();
+        updateSceneLabel();
+        render();
+      }
+      stopAiAction();
     });
-    canvas.addEventListener('pet-ai-team-stop', () => {
-      if (activeIdle?.aiRequest && isTeamAction(activeIdle.aiRequest)) stopAiAction();
+    canvas.addEventListener('pet-ai-team-stop', (event) => {
+      const reason = (event as CustomEvent<{ reason?: string }>).detail?.reason;
+      if (teamSession) {
+        if (reason === 'approval' && !teamSession.isStopping) {
+          teamApprovalAt = performance.now();
+          return;
+        }
+        teamApprovalAt = -Infinity;
+        teamSession.stop(performance.now());
+        updateSceneLabel();
+        render();
+        scheduleMotion();
+      }
     });
     reducedMotion.addEventListener('change', () => {
-      if (reducedMotion.matches) stopAiAction();
+      if (reducedMotion.matches) {
+        const hadTeam = teamSession !== null;
+        endTeam();
+        stopAiAction();
+        if (hadTeam && !isHidden()) render();
+      }
     });
   }
 
@@ -1696,6 +1829,7 @@ async function startBearScene(
     }
     const now = performance.now();
     endEntrance(now);
+    endTeam(now);
     finishRestReminder(now);
     lastActivityAt = now;
     if (activeVectorRuntime) {
@@ -1759,6 +1893,7 @@ async function startBearScene(
   function selectCharacter(next: Character): void {
     if (selectedCharacter === next) return;
     endEntrance();
+    endTeam();
     finishRestReminder(performance.now());
     wakeFromIdle('handoff');
     if (stopHeadRub()) scheduleMotion();
@@ -1946,6 +2081,16 @@ async function startBearScene(
     if (settledToRest) cheekPinch.amount = approach(cheekPinch.amount, pinchAmount, pinchAmountBlend, 0.005);
     if (cheekPinch.amount === 0) cheekPinch.returning = false;
     const pinchMoving = cheekPinch.x !== pinchX || cheekPinch.y !== pinchY || cheekPinch.amount !== pinchAmount;
+    if (teamSession) {
+      const now = performance.now();
+      const userActive = Boolean(
+        left.pose || right.pose || depths.size > 0 || hasHeldMouseButton() || mouseIdleTimer !== undefined
+        || (lastActivityAt > teamSession.startedAt && now - lastActivityAt < 1200),
+      );
+      const goal = userActive ? 1 : 0;
+      const blend = immediate ? 1 : 1 - Math.exp(-8 * seconds);
+      teamLiveBlend = approach(teamLiveBlend, goal, blend, 0.01);
+    }
     render();
     return pawsMoving || headMoving || pinchMoving;
   }
@@ -2018,7 +2163,7 @@ async function startBearScene(
       ? exitElapsed < exitDuration
       : pendingExit
         || (!isHidden() && (interacting || idleExit || idleEntering || pendingSleep || characterSwitch
-          || vectorHandoff || entranceStartedAt !== null || headphones.isTransitioning()));
+          || vectorHandoff || entranceStartedAt !== null || teamSession !== null || headphones.isTransitioning()));
     if (moving) {
       // Only sleep on a known static pose. Any input can preempt this wait.
       const wait = holdUntil && holdUntil - performance.now();
@@ -2058,7 +2203,7 @@ async function startBearScene(
       && performance.now() - activeIdle.startedAt < idleEnterDuration(activeIdle.kind, character);
     if ((!isHidden() && (canvasProjections.length || mouseClickEffects.length || idleExit || idleEntering
       || pendingSleep || characterSwitch || vectorHandoff || entranceStartedAt !== null
-      || headphones.isTransitioning() || activeVectorRuntime?.controller.isAnimating))
+      || teamSession !== null || headphones.isTransitioning() || activeVectorRuntime?.controller.isAnimating))
       || exitStartedAt !== null || pendingExit) {
       scheduleMotion();
     }
@@ -2153,7 +2298,7 @@ async function startBearScene(
     noteHandKey(key);
     motions.delete(key);
     motions.set(key, motion);
-    if (projectionEnabled && !fishingFrameVisible && !characterSwitch && entranceStartedAt === null) {
+    if (projectionEnabled && !fishingFrameVisible && !characterSwitch && entranceStartedAt === null && teamSession === null) {
       if (frameBuffer && nativeFrameEnabled) {
         addCanvasKeyProjection(canvasProjections, key, runtimeHost.deviceTheme, workstation.devicesFacePet, workstation.keyboardLayout);
       } else {
@@ -2244,7 +2389,7 @@ async function startBearScene(
         cadence.input();
         motion.held = true;
         motion.completingTap = true;
-        if (!fishingFrameVisible && !characterSwitch && entranceStartedAt === null && exitStartedAt === null) {
+        if (!fishingFrameVisible && !characterSwitch && entranceStartedAt === null && exitStartedAt === null && teamSession === null) {
           addMouseClickEffect(mouseClickEffects, button, mouse, workstation.devicesFacePet, performance.now());
         }
         status.textContent = `${character}点击鼠标${mouseButtonLabels[button]}`;
@@ -2506,7 +2651,7 @@ async function startBearScene(
       return;
     }
     const point = scenePoint(event);
-    const key = fishingFrameVisible || characterSwitch || entranceStartedAt !== null
+    const key = fishingFrameVisible || characterSwitch || entranceStartedAt !== null || teamSession !== null
       ? undefined : keyAtPoint(point.x, point.y, workstation.devicesFacePet, workstation.keyboardLayout);
     if (!key) {
       if (activeVectorRuntime && event.isPrimary && event.pointerType === 'mouse' && actionRegistry.hasAnyPointerGesture()) {
@@ -2684,6 +2829,7 @@ async function startBearScene(
     },
     applyCommitted(selection, preparedRuntime, version) {
       endEntrance();
+      endTeam();
       finishRestReminder(performance.now());
       wakeFromIdle(preparedRuntime ? 'cancel' : 'handoff');
       finishVectorGesture(true);
@@ -2763,6 +2909,7 @@ async function startBearScene(
     void petWindow.listen<PetPreferences>('pet-preferences', ({ payload }) => {
       if (payload.powerSaving !== undefined && payload.powerSaving !== lowPowerMode) {
         lowPowerMode = payload.powerSaving;
+        if (lowPowerMode) stopAiForLowPower();
         cadence.reset();
         if (musicTimer !== undefined) {
           cancelMusicFrame();
@@ -2860,6 +3007,7 @@ async function startBearScene(
       vectorHandoff = null;
       activeVectorRuntime?.controller.reset();
       endEntrance(now);
+      endTeam(now);
       finishRestReminder(now);
       wakeFromIdle('cancel');
       // 下班跳过退场。用取消时的姿势判断耳机是否已被拍落，避免重复摘下。
@@ -2926,6 +3074,7 @@ async function startBearScene(
       nativeFrameTimer = undefined;
       nativeFrameDirty = false;
       endEntrance();
+      endTeam();
       stopCheekPinch(true);
       resetInput(true, true);
       clearKeyProjections();

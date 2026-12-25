@@ -251,6 +251,11 @@ export interface MemberFrame {
   readonly activeAction?: ActiveActionFrame | null;
   readonly headphones?: FrameHeadphonesState | null;
   readonly music?: import('../musicMotion').MusicPose;
+  readonly team?: {
+    readonly snapshot: import('../teamMotion').TeamSnapshot;
+    readonly liveActive: boolean;
+    readonly liveBlend: number;
+  } | null;
   /** During a handoff the primary member is the outgoing character. */
   readonly accessories?: Readonly<Record<string, FrameAccessorySelection>> | null;
   readonly partnerAccessories?: Readonly<Record<string, FrameAccessorySelection>> | null;

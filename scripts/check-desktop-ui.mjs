@@ -1085,6 +1085,22 @@ function installPetMock(pack, mac = false) {
       emit('pet-input', { kind: 'backgroundKey', code: 'KeyA', down: false });
       tick(500);
 
+      // A focused macOS WebKit reports lock state, not travel: keydown when Caps Lock
+      // turns on and keyup when it turns off. Each must be a complete tap.
+      const pressStatus = document.querySelector('#press-status');
+      const capsLock = type => {
+        pressStatus.textContent = '';
+        window.dispatchEvent(new KeyboardEvent(type, { code: 'CapsLock', key: 'CapsLock', cancelable: true }));
+        tick(500);
+        return pressStatus.textContent;
+      };
+      for (let i = 0; i < 2; i++) {
+        const locked = capsLock('keydown');
+        check(locked.includes(mac ? '松开 Caps' : '按下 Caps'), 'Wrong Caps Lock state after keydown: ' + locked);
+        const unlocked = capsLock('keyup');
+        check(unlocked.includes('松开 Caps'), 'Caps Lock keyup did not finish the key press: ' + unlocked);
+      }
+
       // Simulate Win+L lock screen where key-up is lost and backend emits reset.
       emit('pet-input', { kind: 'backgroundKey', code: 'MetaLeft', down: true });
       emit('pet-input', { kind: 'backgroundKey', code: 'KeyL', down: true });

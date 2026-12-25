@@ -2177,7 +2177,7 @@ async function startBearScene(
     return event.code === 'Tab' || event.code === 'Escape' || event.metaKey || event.ctrlKey || event.altKey;
   }
 
-  window.addEventListener('keydown', (event) => {
+  function handleKeyDown(event: KeyboardEvent): void {
     if (!inputEnabled || exitStartedAt !== null || pendingExit) return;
     recordActivity();
     if (isInteractionBlocked()) return;
@@ -2186,10 +2186,25 @@ async function startBearScene(
     const key = keyForCode(event.code, workstation.keyboardLayout);
     if (!key) return;
     if (!preserveBrowserShortcut(event)) event.preventDefault();
-    if (!event.repeat) hold(`key:${event.code}`, key, true);
-  });
+    if (event.repeat) return;
+    const source = `key:${event.code}`;
+    hold(source, key, true);
+    if (isCapsLockToggle(event)) release(source);
+  }
+
+  // WebKit 在 macOS 上只在锁定大写时发 keydown、解除时发 keyup，不对应按键的按下和松开。
+  // 两者都当作一次轻敲，否则爪子会停在 Caps 键上，直到再次切换或失焦。
+  function isCapsLockToggle(event: KeyboardEvent): boolean {
+    return macWindow && event.code === 'CapsLock';
+  }
+
+  window.addEventListener('keydown', handleKeyDown);
 
   window.addEventListener('keyup', (event) => {
+    if (isCapsLockToggle(event)) {
+      handleKeyDown(event);
+      return;
+    }
     if (!inputEnabled || exitStartedAt !== null) return;
     recordActivity();
     const source = `key:${event.code}`;

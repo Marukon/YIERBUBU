@@ -1,5 +1,5 @@
 use std::sync::{mpsc, OnceLock};
-use tauri::{AppHandle, Emitter, EventTarget};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
 use crate::desktop::{run_menu_action, MenuAction};
 
@@ -7,6 +7,7 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 
 extern "C" {
     fn set_pet_overlay(window: *mut std::ffi::c_void, enabled: bool, is_settings: bool);
+    fn begin_pet_drag();
     fn install_pet_dock_menu() -> bool;
     fn observe_pet_exposure(window: *mut std::ffi::c_void);
     fn pet_low_power_mode() -> bool;
@@ -105,4 +106,22 @@ extern "C" fn pet_dock_disable_pass_through() {
 #[no_mangle]
 extern "C" fn pet_dock_reset() {
     apply(MenuAction::Reset);
+}
+
+/** 在 AppKit 主线程启用当前手势的窗口移动。 */
+pub fn start_drag(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    // 原生端只接受尚未松开的左键手势。
+    window.run_on_main_thread(|| unsafe { begin_pet_drag() })
+}
+
+/** 复用菜单的异步入口，避免在 AppKit 事件回调里同步创建窗口。 */
+#[no_mangle]
+extern "C" fn pet_context_menu(x: f64, y: f64) {
+    if let Some(window) = APP.get().and_then(|app| app.get_webview_window("main")) {
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = crate::desktop::open_pet_menu(window, x, y, None, None).await {
+                eprintln!("打开桌宠菜单失败: {error}");
+            }
+        });
+    }
 }

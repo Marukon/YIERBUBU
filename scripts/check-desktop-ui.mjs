@@ -687,6 +687,19 @@ function installPetMock(pack, mac = false) {
       const originalNow = Date.now;
       Date.now = () => now;
       let revision = 50;
+      // 并行工作必须保持反馈，清空会话后不能继续触发动作。
+      const workingSnapshot = active => emit('pet-ai-status', {
+        revision: ++revision, preferences: { ...preferences, actionsOnly: false },
+        codex: { active, pending: 0, working: active ? 1 : 0 },
+        claude: { active: 0, pending: 0 }, notice: null,
+      });
+      const beforeRepeat = requests.length;
+      workingSnapshot(2);
+      tick(2800);
+      check(requests.length === beforeRepeat + 1 && requests.at(-1) === 'aiType', 'Missing repeated Codex work');
+      workingSnapshot(0);
+      tick(5500);
+      check(requests.length === beforeRepeat + 1, 'Work continued after the last session closed');
       const prompt = (kind, pending) => notify(revision++, 'claude', kind, 0, pending);
       const occlude = () => {
         Object.defineProperty(document, 'hidden', { value: true, configurable: true });
@@ -1928,6 +1941,33 @@ async function runTests(port, baseUrl) {
       await new Promise((r) => setTimeout(r, 40));
       const dispatchedAction = window.__menuMock.closedActions.at(-1);
 
+      // Reopen a reused macOS menu window via pet-menu-layout without a window focus event:
+      // must unlock closing, refresh paused state, re-fit for the new layoutSeq, and collapse open submenus.
+      window.__menuMock.state = {
+        paused: true,
+        character: '一二',
+        isBuiltin: true,
+        theme: 'warm',
+        switchLabel: '让布布交班',
+        selectionVersion: 8,
+        menuActions: [],
+        expandLeft: true,
+        layoutSeq: 4,
+      };
+      window.__menuMock.emit('pet-menu-layout', true);
+      await new Promise((r) => setTimeout(r, 80));
+      const reusedPauseLabel = document.querySelector('#pause').textContent;
+      const reusedFitSeq = window.__menuMock.fitCalls.at(-1)?.layoutSeq;
+      document.querySelector('#interact-trigger').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const submenuBeforeRelayout = !document.querySelector('#submenu-interact').hidden;
+      window.__menuMock.emit('pet-menu-layout', false);
+      await new Promise((r) => setTimeout(r, 80));
+      const submenuCollapsedOnRelayout = document.querySelector('#submenu-interact').hidden;
+      document.querySelector('#pause').click();
+      await new Promise((r) => setTimeout(r, 40));
+      const reusedDispatchedAction = window.__menuMock.closedActions.at(-1);
+
       // Simulate 150% Windows text scaling on 3-level builtin menu and confirm layout grows & has no clipping
       document.documentElement.style.fontSize = '24px';
       window.__menuMock.state = {
@@ -1936,14 +1976,14 @@ async function runTests(port, baseUrl) {
         isBuiltin: true,
         theme: 'cool',
         switchLabel: '叫一二来顶班',
-        selectionVersion: 8,
+        selectionVersion: 9,
         menuActions: [],
         expandLeft: false,
-        layoutSeq: 4,
+        layoutSeq: 5,
       };
       window.__menuMock.emit('pet-character-selection', {
         selection: { packId: 'builtin.yierbubu', memberId: 'bubu' },
-        version: 8,
+        version: 9,
       });
       await new Promise((r) => setTimeout(r, 80));
       const scaledFit = window.__menuMock.fitCalls.at(-1);
@@ -1964,6 +2004,11 @@ async function runTests(port, baseUrl) {
         customPanelVisible,
         customItemLabels: customItems.map((b) => b.textContent),
         dispatchedAction,
+        reusedPauseLabel,
+        reusedFitSeq,
+        submenuBeforeRelayout,
+        submenuCollapsedOnRelayout,
+        reusedDispatchedAction,
         scaledFit,
         rootOverflow: document.querySelector('#menu-root').scrollHeight - Math.ceil(rootRect.height),
       };
@@ -1984,6 +2029,14 @@ async function runTests(port, baseUrl) {
       `Custom menu action dispatch mismatch: ${JSON.stringify(menuChecks.dispatchedAction)}`,
     );
     assert(menuChecks.customFit.width > menuChecks.zeroFit.width && menuChecks.customFit.width < menuChecks.builtinFit.width, 'Custom 2-level width should sit between 1-level and 3-level');
+    assert(
+      menuChecks.reusedPauseLabel === '恢复键鼠响应'
+        && menuChecks.reusedFitSeq === 4
+        && menuChecks.submenuBeforeRelayout
+        && menuChecks.submenuCollapsedOnRelayout
+        && menuChecks.reusedDispatchedAction?.action === 'resume',
+      `Reused pet-menu without focus check failed: ${JSON.stringify(menuChecks)}`,
+    );
     assert(menuChecks.scaledFit.width >= menuChecks.builtinFit.width && menuChecks.rootOverflow <= 1, `150% text scaling check failed: ${JSON.stringify(menuChecks)}`);
     results.push('desktop-pet-menu-dynamic-and-scaled');
   });

@@ -1384,7 +1384,12 @@ pub fn start_pet_dragging(window: WebviewWindow) -> Result<(), String> {
             })
             .map_err(|error| error.to_string())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // WebView 区分揉头、捏脸和拖动后，由原生端继续跟踪手势。
+        crate::dock_menu::start_drag(&window).map_err(|error| error.to_string())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         window.start_dragging().map_err(|error| error.to_string())
     }
@@ -1398,10 +1403,16 @@ pub async fn open_pet_settings(app: AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/** 打开或复用设置窗口。 */
 fn show_settings(app: &AppHandle) -> tauri::Result<()> {
     let desktop = app.state::<Desktop>();
     let _opening = desktop.settings_window.lock().unwrap();
     if let Some(window) = app.get_webview_window("settings") {
+        #[cfg(target_os = "macos")]
+        {
+            let over_fullscreen = desktop.file.lock().unwrap().saved.macos_over_fullscreen;
+            crate::dock_menu::set_overlay(&window, over_fullscreen)?;
+        }
         window.unminimize()?;
         window.show()?;
         return window.set_focus();
@@ -1427,8 +1438,9 @@ fn show_settings(app: &AppHandle) -> tauri::Result<()> {
     };
     let window = builder.build()?;
     #[cfg(target_os = "macos")]
-    if desktop.file.lock().unwrap().saved.macos_over_fullscreen {
-        crate::dock_menu::set_overlay(&window, true)?;
+    {
+        let over_fullscreen = desktop.file.lock().unwrap().saved.macos_over_fullscreen;
+        crate::dock_menu::set_overlay(&window, over_fullscreen)?;
     }
     window.show()?;
     window.set_focus()
@@ -1645,8 +1657,32 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     app.on_menu_event(handle_menu_event);
     #[cfg(target_os = "macos")]
+    {
+        // 启动时在 AppKit 主线程创建隐藏窗口，避免关闭菜单时并发销毁和创建 WKWebView。
+        for config in app
+            .config()
+            .app
+            .windows
+            .iter()
+            .filter(|c| matches!(c.label.as_str(), "settings" | "pet-menu"))
+        {
+            let builder = WebviewWindowBuilder::from_config(app, config)?
+                .visible(false)
+                .focused(false);
+            if config.label == "settings" {
+                builder
+                    .inner_size(config.width, MACOS_SETTINGS_HEIGHT)
+                    .build()?;
+            } else {
+                builder.visible_on_all_workspaces(true).build()?;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
     if macos_over_fullscreen {
         set_over_fullscreen(app.handle(), true)?;
+    } else if let Some(settings) = app.get_webview_window("settings") {
+        crate::dock_menu::set_overlay(&settings, false)?;
     }
     #[cfg(target_os = "macos")]
     crate::dock_menu::install(app.handle(), &window);
@@ -2634,6 +2670,7 @@ fn show_pet_menu(
     };
     #[cfg(windows)]
     let mut target_size: Option<PhysicalSize<u32>> = None;
+    let existing = app.get_webview_window("pet-menu");
 
     let (left, top, expand_left) = if let Some(monitor) = window
         .monitor_from_point(point.x, point.y)?
@@ -2660,13 +2697,24 @@ fn show_pet_menu(
             )
         };
         #[cfg(target_os = "macos")]
-        let (start, span, width, height, root_width) = (
-            area.position.to_logical::<f64>(dpi),
-            area.size.to_logical::<f64>(dpi),
-            config.width,
-            config.height,
-            PET_MENU_ROOT_WIDTH,
-        );
+        let (start, span, width, height, root_width) = {
+            // 复用已预建的菜单窗口时按当前实际逻辑尺寸定位，避免窄菜单贴边时按初始宽度偏移。
+            let (width, height) = existing
+                .as_ref()
+                .and_then(|menu| {
+                    let menu_scale = menu.scale_factor().ok()?;
+                    let size = menu.inner_size().ok()?.to_logical::<f64>(menu_scale);
+                    (size.width > 0.0 && size.height > 0.0).then_some((size.width, size.height))
+                })
+                .unwrap_or((config.width, config.height));
+            (
+                area.position.to_logical::<f64>(dpi),
+                area.size.to_logical::<f64>(dpi),
+                width,
+                height,
+                PET_MENU_ROOT_WIDTH.min(width),
+            )
+        };
         anchor.area = Some((start.x, start.y, span.width, span.height));
         anchor.place(width, height, root_width, false)
     } else {
@@ -2679,7 +2727,7 @@ fn show_pet_menu(
         .pet_menu_expand_left
         .store(expand_left, Ordering::Relaxed);
 
-    let menu = if let Some(existing) = app.get_webview_window("pet-menu") {
+    let menu = if let Some(existing) = existing {
         // Repositioning a key window doesn't emit a second Focused(true).
         // Keep the first focus event so the next outside click can dismiss it.
         let _ = existing.emit("pet-menu-layout", expand_left);
@@ -2696,7 +2744,7 @@ fn show_pet_menu(
         clear_window_border(&created);
         #[cfg(target_os = "macos")]
         if desktop.file.lock().unwrap().saved.macos_over_fullscreen {
-            let _ = crate::dock_menu::set_overlay(&created, true);
+            crate::dock_menu::set_overlay(&created, true)?;
         }
         created
     };
@@ -2860,6 +2908,8 @@ pub fn destroy_pet_menu(app: &AppHandle) {
     desktop.pet_menu_focused.store(false, Ordering::Relaxed);
     if let Some(menu) = app.get_webview_window("pet-menu") {
         let _ = menu.hide();
+        // macOS 复用预建的隐藏菜单。
+        #[cfg(not(target_os = "macos"))]
         let _ = menu.destroy();
     }
     #[cfg(windows)]
@@ -2949,7 +2999,7 @@ pub fn close_pet_menu(window: WebviewWindow, action: Option<MenuAction>) -> Resu
     } else {
         Ok(())
     };
-    // Destroy the on-demand WebView2/WKWebView window after dismissing so no hidden webview lingers in memory.
+    // macOS 复用隐藏菜单，其他平台按原逻辑销毁。
     async_runtime::spawn_blocking(move || destroy_pet_menu(&app));
     result
 }

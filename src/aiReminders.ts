@@ -3,10 +3,10 @@ import { fillRoundRect, oval, scene } from './drawUtils';
 
 type Tool = 'codex' | 'claude';
 export type ActionKind = 'start' | 'typing' | 'command' | 'testing' | 'attention' | 'end' | 'passed' | 'failed';
-type Kind = ActionKind | 'join' | 'leave' | 'resume' | 'cancel' | 'runfailed' | 'checkfailed';
+type Kind = ActionKind | 'join' | 'leave' | 'resume' | 'cancel' | 'runfailed' | 'checkfailed' | 'toolfailed';
 export type AiSwitch = Tool | 'reactions' | 'team' | 'actionsOnly';
 export type AiPreferences = Record<AiSwitch, boolean> & { actions?: Record<ActionKind, string> };
-interface Counts { active: number; pending: number; pendingRevision?: number; workers?: number }
+interface Counts { working?: number; active: number; pending: number; pendingRevision?: number; workers?: number }
 export interface AiSnapshot {
   revision: number;
   preferences: AiPreferences;
@@ -20,12 +20,12 @@ const activityLabels: Partial<Record<Kind, string>> = {
   start: '提交任务', typing: '编辑文件', command: '发起命令', testing: '发起测试',
 };
 const resultLabels: Partial<Record<Kind, string>> = {
-  passed: '验收通过', checkfailed: '验收未通过', runfailed: '本轮失败',
+  passed: '验收通过', checkfailed: '验收未通过', runfailed: '本轮失败', toolfailed: '执行出错',
 };
 
 function actionFor(preferences: AiPreferences, kind: Kind) {
   if (!preferences.reactions || kind === 'join' || kind === 'leave' || kind === 'resume' || kind === 'cancel') return;
-  const choice = preferences.actions?.[kind === 'checkfailed' || kind === 'runfailed' ? 'failed' : kind];
+  const choice = preferences.actions?.[kind === 'checkfailed' || kind === 'runfailed' || kind === 'toolfailed' ? 'failed' : kind];
   return choice === 'none' ? undefined : choice;
 }
 
@@ -115,6 +115,37 @@ export class AiReminders {
     this.canvas.dispatchEvent(new CustomEvent(event, { detail: action }));
   }
 
+  /** 每次只保留一个计时器，用户输入结束后按最新状态恢复动作。 */
+  private repeatTimer?: number;
+  /** 工作结束后短暂保留打字姿势，避免短命令让姿势连续跳变。 */
+  private workUntil = 0;
+  /** 最近的工作类型决定重复动作，尊重各项自定义偏好。 */
+  private workKind: 'command' | 'typing' | 'testing' = 'command';
+
+  /** 只在 Codex 活跃时调度，待确认优先于工作和思考。 */
+  private scheduleRepeat(delay: number) {
+    window.clearTimeout(this.repeatTimer);
+    // 授权提示按请求去重，等待期间不重复举手。
+    if (!this.state?.preferences.codex || !this.state.preferences.reactions || !this.state.codex.active || this.state.codex.pending) return;
+    this.repeatTimer = window.setTimeout(() => {
+      // 等待期间可能修改动作偏好或收到其他工具的审批请求。
+      const state = this.state;
+      if (!state?.preferences.codex || !state.preferences.reactions || !state.codex.active) return;
+      const { codex, preferences } = state;
+      const working = Boolean(codex.working) || performance.now() < this.workUntil;
+      const kind = working ? this.workKind : 'start';
+      const choice = actionFor(preferences, kind);
+      // 不抢实体键鼠、手动交互或其他工具的审批提示。
+      const ready = !this.occlusion && !state.claude.pending && this.canReact();
+      // 手选的菜单动作只在事件到达时播放一次，短暂的无 ID 提醒也不循环。
+      const automatic = choice === 'aiThink' || choice === 'aiType';
+      if (automatic && ready && (!this.transient || performance.now() >= this.transient.until)) {
+        this.react('codex', kind, choice);
+      }
+      this.scheduleRepeat(!ready ? 850 : working ? 2650 : 5100);
+    }, delay);
+  }
+
   private receive(next: AiSnapshot) {
     if (this.state && next.revision <= this.state.revision) return;
     const prev = this.state;
@@ -124,6 +155,16 @@ export class AiReminders {
     const { preferences, notice, codex, claude } = next;
     if (this.occlusion && !preferences.reactions) this.occlusion.first = {};
     const active = codex.active + claude.active;
+    if (!codex.active) this.workUntil = 0;
+    if (codex.active && notice?.tool === 'codex' && (notice.kind === 'typing' || notice.kind === 'command' || notice.kind === 'testing')) {
+      this.workKind = notice.kind;
+      this.workUntil = performance.now() + 2400;
+    }
+    // 无关事件不推迟动作，频繁工具调用期间也能持续播放。
+    if (!prev || !codex.active || !preferences.reactions || !prev.preferences.reactions ||
+        !prev.codex.active || prev.codex.pending !== codex.pending || prev.codex.working !== codex.working) {
+      this.scheduleRepeat(codex.working ? 2600 : 3300);
+    }
     const pending = codex.pending + claude.pending;
     const workers = (codex.workers ?? 0) + (claude.workers ?? 0);
     // Let a resolved prompt or a short turn release its dedicated pose before
@@ -232,9 +273,15 @@ export class AiReminders {
     const { codex, claude } = this.state;
     const pending = codex.pending + claude.pending;
     const hovering = (this.hover || passThroughHover) && (codex.active || claude.active);
-    if (!this.bubble && !pending && !hovering) return;
+    // 运行期间常显会话数量，悬停时保留原有详细活动记录。
+    const live = codex.active > 0 && !hovering && !this.bubble;
+    if (!this.bubble && !pending && !hovering && !live) return;
     const lines: string[] = [];
     if (this.bubble) lines.push(this.bubble.text);
+    if (live) {
+      const phase = codex.pending ? '等你确认' : codex.working ? '工作中' : '思考中';
+      lines.push('Codex · ' + codex.active + ' 个会话 · ' + phase);
+    }
     if (hovering) {
       for (const tool of tools) {
         const { active, pending, workers } = this.state[tool];

@@ -190,6 +190,15 @@ async function observe() {
   if (event === 'PostToolUse' && !fromSubagent && !completed && editTools.includes(input.tool_name)) kind = 'typing';
   if (!kind || (kind === 'resume' && !request)) return;
   send(kind, session, request, turn, completed);
+  // 仅采用明确的结构化错误字段，不解析命令输出，也不把单次错误视为整轮失败。
+  if (tool === 'codex' && event === 'PostToolUse' && request) {
+    /** 仅读取本次调用的退出状态。 */
+    const result = input.tool_response;
+    const code = result?.exit_code ?? result?.exitCode;
+    if (result?.success === false || result?.is_error === true || (Number.isInteger(code) && code !== 0)) {
+      send('toolfailed', request);
+    }
+  }
 }
 
 if (tool === 'claude' || tool === 'codex') {

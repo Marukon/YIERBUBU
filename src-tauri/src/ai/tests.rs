@@ -771,6 +771,22 @@ fn command_hook_round_trip() {
     assert_eq!(desktop.apply(end, prefs(), now()).unwrap().kind, Kind::End);
     assert_eq!(desktop.snapshot(prefs(), None).codex.active, 0);
 
+    // 明确的非零退出状态只报告当次工具失败，同时保留正常的结束配对。
+    run(
+        "codex",
+        r#"{"session_id":"private","turn_id":"one","tool_use_id":"failed-call","hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"exit_code":1}}"#,
+    );
+    let mut received = [false; 2];
+    for _ in 0..2 {
+        // 两个独立 UDP 数据包的到达顺序不影响判定。
+        match rx.recv_timeout(Duration::from_secs(3)).unwrap().kind {
+            Kind::Resume => received[0] = true,
+            Kind::ToolFailed => received[1] = true,
+            kind => panic!("unexpected hook event: {kind:?}"),
+        }
+    }
+    assert_eq!(received, [true, true]);
+
     for (tool, command, expected) in [
         ("Bash", "npm run test:ci", Kind::Testing),
         ("Bash", "node --test smoke.test.js", Kind::Testing),
@@ -927,4 +943,26 @@ fn command_hook_round_trip() {
     assert!(!path.exists());
     run("claude", "{}");
     fs::remove_dir_all(home).unwrap();
+}
+
+/** 两条并行命令只计一个工作会话，最后一条结束才回到思考。 */
+#[test]
+fn codex_work_survives_overlapping_calls() {
+    let mut sessions = Sessions::default();
+    // 第二条命令处于动作冷却内，仍需追踪它的结束事件。
+    for (index, (kind, id, working)) in [
+        (Kind::Start, None, 0),
+        (Kind::Command, Some("a"), 1),
+        (Kind::Command, Some("b"), 1),
+        (Kind::Resume, Some("a"), 1),
+        (Kind::Resume, Some("b"), 0),
+        (Kind::End, None, 0),
+    ].into_iter().enumerate() {
+        let at = index as u64;
+        let mut input = event(Tool::Codex, kind, at, id);
+        input.turn = Some("c".repeat(32));
+        sessions.apply(input, prefs(), at);
+        assert_eq!(sessions.snapshot(prefs(), None).codex.working, working);
+    }
+    assert_eq!(sessions.snapshot(prefs(), None).codex.active, 0);
 }

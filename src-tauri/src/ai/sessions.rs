@@ -95,6 +95,7 @@ pub enum Kind {
     Passed,
     CheckFailed,
     RunFailed,
+    ToolFailed,
     End,
     Failed,
     Cancel,
@@ -124,6 +125,8 @@ pub struct Notice {
 #[derive(Default, Serialize)]
 pub struct Counts {
     pub active: usize,
+    /** 当前仍有未完成工具调用的会话数，不向前端传递调用 ID。 */
+    pub working: usize,
     pub pending: usize,
     /// Revision when the newest still-pending approval arrived. No request ID leaves Rust.
     #[serde(rename = "pendingRevision")]
@@ -213,6 +216,19 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /** 动作冷却期间也同步工作状态，避免快速连续命令结束后仍在打字。 */
+    pub fn working_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|s| s.tool == Tool::Codex && s.phase == Phase::Active && !s.announced.is_empty())
+            .count()
+    }
+
+    /** 无需重复通知时，单独更新状态版本。 */
+    pub fn advance_revision(&mut self) {
+        self.revision += 1;
+    }
+
     pub fn snapshot(&self, preferences: Preferences, notice: Option<Notice>) -> Snapshot {
         let mut result = Snapshot {
             revision: self.revision,
@@ -227,6 +243,7 @@ impl Sessions {
                 Tool::Claude => &mut result.claude,
             };
             counts.active += 1;
+            counts.working += usize::from(!session.announced.is_empty());
             counts.pending += session.pending.len();
             if let Some((_, revision)) = session.pending.last() {
                 counts.pending_revision = counts.pending_revision.max(*revision);
@@ -300,7 +317,7 @@ impl Sessions {
         };
         // Out-of-band results never resolve approvals, end active sessions
         // or create new ones. The CLI may already have sent SessionEnd.
-        if matches!(e.kind, Kind::Passed | Kind::CheckFailed | Kind::RunFailed) {
+        if matches!(e.kind, Kind::Passed | Kind::CheckFailed | Kind::RunFailed | Kind::ToolFailed) {
             let key = (e.tool, e.session);
             if e.turn.is_some() || e.request.is_some() || self.reports.contains(&key) {
                 return None;
@@ -484,6 +501,10 @@ impl Sessions {
                         s.pending.remove(index);
                         cleared = true;
                     }
+                    // 保留 resolved 去重记录，其他并行调用仍可继续驱动工作动作。
+                    if announced && s.tool == Tool::Codex {
+                        s.announced.retain(|key| key != &id);
+                    }
                     s.remember_resolved(id);
                 }
                 notice_kind = match e.completed.unwrap_or(e.kind) {
@@ -519,7 +540,7 @@ impl Sessions {
                 }
             }
             Kind::Start => {}
-            Kind::Passed | Kind::CheckFailed | Kind::RunFailed => {
+            Kind::Passed | Kind::CheckFailed | Kind::RunFailed | Kind::ToolFailed => {
                 unreachable!("handled before session lookup")
             }
         }

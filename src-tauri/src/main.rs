@@ -160,6 +160,13 @@ fn main() {
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             if window.label() == "settings" {
                 match event {
+                    #[cfg(target_os = "macos")]
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        // 保留原生窗口供下次显示，隐藏后恢复桌宠键鼠响应。
+                        api.prevent_close();
+                        let _ = window.hide();
+                        desktop::set_settings_focus(window.app_handle(), false);
+                    }
                     tauri::WindowEvent::Focused(focused) => {
                         desktop::set_settings_focus(window.app_handle(), *focused);
                     }

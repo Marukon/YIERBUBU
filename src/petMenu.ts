@@ -581,7 +581,9 @@ void currentWindow?.listen<CharacterSelectionSnapshot>('pet-character-selection'
   void refresh().catch(console.error);
 }).catch(console.error);
 void currentWindow?.listen<boolean>('pet-menu-layout', ({ payload }) => {
+  // macOS 复用窗口时可能没有新的 focus 事件，需收起子菜单并重新同步状态与尺寸。
   applyExpand(payload);
+  opened();
 }).catch(console.error);
 
 window.addEventListener('resize', repositionOpenPanels);

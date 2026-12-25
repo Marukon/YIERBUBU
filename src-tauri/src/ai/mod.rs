@@ -191,9 +191,16 @@ fn listen(window: &WebviewWindow, prefs: Preferences, state: &mut Inner) -> Resu
             let prefs = data.prefs;
             let at = now();
             let expired = data.sessions.expire(at);
+            // 记录处理事件前的工作会话数量。
+            let before = data.sessions.working_count();
             let notice = event.and_then(|e| data.sessions.apply(e, prefs, at));
             let timeout = data.sessions.next_timeout(at);
-            if expired || notice.is_some() {
+            // 去重后的工具结束事件仍可能改变工作状态。
+            let changed = before != data.sessions.working_count();
+            if changed && notice.is_none() {
+                data.sessions.advance_revision();
+            }
+            if expired || changed || notice.is_some() {
                 let snapshot = data.sessions.snapshot(prefs, notice);
                 drop(data);
                 let _ = app.emit_to("main", "pet-ai-status", &snapshot);

@@ -67,8 +67,57 @@ static void observePetUnlock(NSNotificationCenter *center) {
     }];
 }
 
+/** 将桌宠窗口内的右键位置交给现有菜单布局逻辑。 */
+extern void pet_context_menu(double x, double y);
+
+/** 仅在主线程保存当前左键手势，等待画布区分拖动和角色互动。 */
+static BOOL petPressed, petDragging;
+/** 屏幕点坐标下的按下位置和初始窗口原点。 */
+static NSPoint petPressPoint, petOrigin;
+
+/** WebView 异步确认可拖动时，原始 mouseDown 可能已不是当前事件。 */
+void begin_pet_drag(void) {
+    petDragging = petPressed;
+}
+
+/** 处理桌宠局部指针事件，返回 nil 表示右键已交给原生菜单入口。 */
+static NSEvent *handlePetInput(NSWindow *pet, NSEvent *event) {
+    if (event.type == NSEventTypeLeftMouseUp || event.type == NSEventTypeLeftMouseDown) {
+        petPressed = petDragging = NO;
+    }
+    if (!pet || event.window != pet || pet.ignoresMouseEvents) return event;
+    if (event.type == NSEventTypeRightMouseDown ||
+        (event.type == NSEventTypeLeftMouseDown && (event.modifierFlags & NSEventModifierFlagControl))) {
+        // 在全屏辅助窗口也能直接打开菜单，避免 WebKit 未派发 contextmenu 或重复派发。
+        NSPoint p = event.locationInWindow;
+        pet_context_menu(p.x, NSHeight(pet.frame) - p.y);
+        return nil;
+    }
+    if (event.type == NSEventTypeLeftMouseDown) {
+        petPressed = YES;
+        petPressPoint = [pet convertPointToScreen:event.locationInWindow];
+        petOrigin = pet.frame.origin;
+    } else if (event.type == NSEventTypeLeftMouseDragged && petDragging) {
+        // 以屏幕点计算绝对位移，避免窗口自身移动引起累计偏移。
+        NSPoint p = [pet convertPointToScreen:event.locationInWindow];
+        [pet setFrameOrigin:NSMakePoint(petOrigin.x + p.x - petPressPoint.x,
+                                       petOrigin.y + p.y - petPressPoint.y)];
+    }
+    return event;
+}
+
+/** 只观察本应用的桌宠窗口，不拦截其他应用的鼠标操作。 */
+static void installPetInput(NSWindow *window) {
+    __weak NSWindow *target = window;
+    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown |
+        NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp) handler:^NSEvent *(NSEvent *event) {
+        return handlePetInput(target, event);
+    }];
+}
+
 // Observe the pet window only. A settings or menu window may share the same Space.
 void observe_pet_exposure(NSWindow *window) {
+    installPetInput(window);
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidChangeOcclusionStateNotification
         object:window queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         NSWindow *pet = note.object;
@@ -151,8 +200,8 @@ void set_pet_overlay(NSWindow *window, bool enabled, bool isSettings) {
     // Bring the existing settings window to the requesting Space without
     // pinning it to every desktop like the pet and its popup.
     if (isSettings) {
-        behavior &= ~NSWindowCollectionBehaviorMoveToActiveSpace;
-        if (enabled) behavior |= NSWindowCollectionBehaviorMoveToActiveSpace;
+        behavior &= ~NSWindowCollectionBehaviorCanJoinAllSpaces;
+        behavior |= NSWindowCollectionBehaviorMoveToActiveSpace;
     }
     behavior &= ~(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenNone | NSWindowCollectionBehaviorFullScreenAuxiliary);
     if (enabled) behavior |= NSWindowCollectionBehaviorFullScreenAuxiliary;

@@ -12,7 +12,14 @@ use std::{
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
-use x11_dl::{xinput2, xlib};
+use x11rb::{
+    connection::Connection,
+    protocol::{
+        xinput::{self, Device, EventMask, Fp3232, KeyEventFlags, XIEventMask},
+        Event,
+    },
+    rust_connection::RustConnection,
+};
 
 use super::{MouseButton, PetAction};
 use crate::desktop::Desktop;
@@ -60,23 +67,29 @@ impl PetInput {
         }
         let stop = input.stop.clone();
         let (ready, started) = mpsc::sync_channel(1);
-        match thread::Builder::new().name("pet-input-x11".into()).spawn(move || {
-            let connection = match XInputConnection::open() {
-                Ok(connection) => connection,
-                Err(error) => {
-                    eprintln!("failed to start Linux background input: {error}");
-                    let _ = ready.send(false);
-                    return;
+        match thread::Builder::new()
+            .name("pet-input-x11".into())
+            .spawn(move || {
+                let connection = match XInputConnection::open() {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        eprintln!("failed to start Linux background input: {error}");
+                        let _ = ready.send(false);
+                        return;
+                    }
+                };
+                let _ = ready.send(true);
+                if let Err(error) = connection.run(&app, &stop) {
+                    eprintln!("Linux background input stopped: {error}");
                 }
-            };
-            let _ = ready.send(true);
-            connection.run(&app, &stop);
-        }) {
+                stop.store(true, Ordering::Release);
+                PetAction::Reset.emit(&app);
+            }) {
             Ok(worker) => {
                 if started.recv().unwrap_or(false) {
                     input.status = InputStatus::Running;
                 }
-                *input.worker.lock().unwrap() = Some(worker);
+                *input.worker.get_mut().unwrap_or_else(|e| e.into_inner()) = Some(worker);
             }
             Err(error) => eprintln!("failed to create Linux input thread: {error}"),
         }
@@ -84,12 +97,17 @@ impl PetInput {
     }
 
     pub fn status(&self) -> InputStatus {
-        self.status
+        if self.stop.load(Ordering::Acquire) {
+            InputStatus::Unavailable
+        } else {
+            self.status
+        }
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(worker) = self.worker.lock().unwrap().take() {
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(worker) = worker {
             let _ = worker.join();
         }
     }
@@ -101,68 +119,32 @@ impl Drop for PetInput {
     }
 }
 
-struct XInputConnection {
-    xlib: xlib::Xlib,
-    // Keep libXi loaded for the lifetime of the connection.
-    xi: xinput2::XInput2,
-    display: *mut xlib::Display,
-    opcode: i32,
-}
+// A separate Rust connection returns protocol and I/O failures to this worker.
+// Never replace GTK's process-wide Xlib handlers.
+struct XInputConnection(RustConnection);
 
 impl XInputConnection {
-    fn open() -> Result<Self, String> {
-        let xlib = xlib::Xlib::open().map_err(|error| error.to_string())?;
-        let xi = xinput2::XInput2::open().map_err(|error| error.to_string())?;
-        // This display is opened, used, and closed on this worker only; no Xlib
-        // pointer is shared with GTK or another thread.
-        let display = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
-        if display.is_null() {
-            return Err("cannot open DISPLAY; use an Ubuntu on Xorg session".into());
-        }
-        let mut connection = Self { xlib, xi: xi, display, opcode: 0 };
-        let (mut event, mut error, mut major, mut minor) = (0, 0, 2, 1);
-        let available = unsafe {
-            (connection.xlib.XQueryExtension)(
-                display,
-                c"XInputExtension".as_ptr(),
-                &mut connection.opcode,
-                &mut event,
-                &mut error,
-            ) != 0
-                && (connection.xi.XIQueryVersion)(display, &mut major, &mut minor) == 0
-                && (major, minor) >= (2, 1)
-        };
-        if !available {
+    fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        let (conn, screen) = RustConnection::connect(None)?;
+        let version = xinput::xi_query_version(&conn, 2, 1)?.reply()?;
+        if (version.major_version, version.minor_version) < (2, 1) {
             return Err("XInput 2.1 is unavailable".into());
         }
-        let mut mask = [0u8; 4];
-        for event in [
-            xinput2::XI_RawKeyPress,
-            xinput2::XI_RawKeyRelease,
-            xinput2::XI_RawButtonPress,
-            xinput2::XI_RawButtonRelease,
-            xinput2::XI_RawMotion,
-        ] {
-            xinput2::XISetMask(&mut mask, event);
-        }
-        let mut selection = xinput2::XIEventMask {
-            deviceid: xinput2::XIAllMasterDevices,
-            mask_len: mask.len() as i32,
-            mask: mask.as_mut_ptr(),
+        let root = conn.setup().roots[screen].root;
+        let mask = XIEventMask::RAW_KEY_PRESS
+            | XIEventMask::RAW_KEY_RELEASE
+            | XIEventMask::RAW_BUTTON_PRESS
+            | XIEventMask::RAW_BUTTON_RELEASE
+            | XIEventMask::RAW_MOTION;
+        let events = EventMask {
+            deviceid: Device::ALL_MASTER.into(),
+            mask: vec![mask],
         };
-        let selected = unsafe {
-            let root = (connection.xlib.XDefaultRootWindow)(display);
-            let result = (connection.xi.XISelectEvents)(display, root, &mut selection, 1);
-            (connection.xlib.XSync)(display, 0);
-            result == 0
-        };
-        if !selected {
-            return Err("cannot subscribe to XInput raw events".into());
-        }
-        Ok(connection)
+        xinput::xi_select_events(&conn, root, &[events])?.check()?;
+        Ok(Self(conn))
     }
 
-    fn run(&self, app: &AppHandle, stop: &AtomicBool) {
+    fn run(&self, app: &AppHandle, stop: &AtomicBool) -> Result<(), Box<dyn std::error::Error>> {
         let desktop = app.state::<Desktop>();
         let mut mouse = (0.0, 0.0);
         let mut mouse_activity = false;
@@ -176,94 +158,81 @@ impl XInputConnection {
                 mouse_activity = false;
                 PetAction::Reset.emit(app);
             }
-            // XPending buffers actual events, so short key presses are retained
-            // between wakeups. Bound the batch to keep shutdown responsive.
+            // Bound each batch to keep shutdown responsive under sustained input.
             for _ in 0..256 {
-                if unsafe { (self.xlib.XPending)(self.display) } == 0 {
+                let Some(event) = self.0.poll_for_event()? else {
                     break;
+                };
+                if matches!(event, Event::Error(_)) {
+                    return Err("XInput protocol error".into());
                 }
-                let mut event: xlib::XEvent = unsafe { std::mem::zeroed() };
-                unsafe { (self.xlib.XNextEvent)(self.display, &mut event) };
-                if event.get_type() != xlib::GenericEvent {
+                if !enabled {
                     continue;
                 }
-                // Cookie data remains valid until XFreeEventData below.
-                unsafe {
-                    let cookie = &mut event.generic_event_cookie;
-                    if cookie.extension != self.opcode
-                        || (self.xlib.XGetEventData)(self.display, cookie) == 0
-                    {
-                        continue;
-                    }
-                    if enabled && !cookie.data.is_null() {
-                        let raw = &*cookie.data.cast::<xinput2::XIRawEvent>();
-                        match cookie.evtype {
-                            xinput2::XI_RawKeyPress | xinput2::XI_RawKeyRelease => {
-                                let down = cookie.evtype == xinput2::XI_RawKeyPress;
-                                if !down || raw.flags & xinput2::XIKeyRepeat == 0 {
-                                    if let Some(code) = key_code(raw.detail) {
-                                        PetAction::Key { code: code.into(), down }.emit(app);
-                                    } else if down {
-                                        PetAction::Activity.emit(app);
-                                    }
-                                }
+                match event {
+                    Event::XinputRawKeyPress(ref raw) | Event::XinputRawKeyRelease(ref raw) => {
+                        let down = matches!(event, Event::XinputRawKeyPress(_));
+                        if down && raw.flags.contains(KeyEventFlags::KEY_REPEAT) {
+                            continue;
+                        }
+                        if let Some(code) = key_code(raw.detail as i32) {
+                            PetAction::Key {
+                                code: code.into(),
+                                down,
                             }
-                            xinput2::XI_RawMotion => {
-                                let (dx, dy) = raw_motion(raw);
-                                mouse.0 += dx;
-                                mouse.1 += dy;
-                                // Smooth scrolling can use valuators beyond X/Y.
-                                mouse_activity = true;
-                            }
-                            xinput2::XI_RawButtonPress => {
-                                mouse_activity = true;
-                                if let Some(button) = mouse_button(raw.detail) {
-                                    PetAction::MouseButton { button, down: true }.emit(app);
-                                }
-                            }
-                            xinput2::XI_RawButtonRelease => {
-                                if let Some(button) = mouse_button(raw.detail) {
-                                    PetAction::MouseButton { button, down: false }.emit(app);
-                                } else {
-                                    PetAction::Activity.emit(app);
-                                }
-                            }
-                            _ => {}
+                            .emit(app);
+                        } else if down {
+                            PetAction::Activity.emit(app);
                         }
                     }
-                    (self.xlib.XFreeEventData)(self.display, cookie);
+                    Event::XinputRawMotion(raw) => {
+                        let mask = raw.valuator_mask.first().copied().unwrap_or_default();
+                        let (dx, dy) = raw_motion(mask, &raw.axisvalues_raw);
+                        mouse.0 += dx;
+                        mouse.1 += dy;
+                        mouse_activity = true;
+                    }
+                    Event::XinputRawButtonPress(ref raw)
+                    | Event::XinputRawButtonRelease(ref raw) => {
+                        let down = matches!(event, Event::XinputRawButtonPress(_));
+                        mouse_activity |= down;
+                        if let Some(button) = mouse_button(raw.detail as i32) {
+                            PetAction::MouseButton { button, down }.emit(app);
+                        } else if !down {
+                            PetAction::Activity.emit(app);
+                        }
+                    }
+                    _ => {}
                 }
             }
             if enabled && mouse_activity && last_mouse.elapsed() >= MOUSE_INTERVAL {
-                PetAction::Mouse { dx: mouse.0, dy: mouse.1 }.emit(app);
+                PetAction::Mouse {
+                    dx: mouse.0,
+                    dy: mouse.1,
+                }
+                .emit(app);
                 mouse = (0.0, 0.0);
                 mouse_activity = false;
                 last_mouse = Instant::now();
             }
             thread::sleep(EVENT_INTERVAL);
         }
-        PetAction::Reset.emit(app);
+        Ok(())
     }
 }
 
-impl Drop for XInputConnection {
-    fn drop(&mut self) {
-        unsafe { (self.xlib.XCloseDisplay)(self.display) };
-    }
-}
-
-// XInput packs values only for set bits. Y can be the first value when X is
-// absent; scroll-only devices may supply neither axis.
-unsafe fn raw_motion(raw: &xinput2::XIRawEvent) -> (f64, f64) {
-    if raw.valuators.mask_len <= 0 || raw.valuators.mask.is_null() || raw.raw_values.is_null() {
-        return (0.0, 0.0);
-    }
-    let mask = unsafe { *raw.valuators.mask };
-    let x = if mask & 1 != 0 { unsafe { *raw.raw_values } } else { 0.0 };
-    let y = if mask & 2 != 0 {
-        unsafe { *raw.raw_values.add(usize::from(mask & 1 != 0)) }
-    } else { 0.0 };
-    (x, y)
+// Only set bits contribute values. A Y-only event has Y at index zero.
+fn raw_motion(mask: u32, values: &[Fp3232]) -> (f64, f64) {
+    let mut values = values.iter();
+    let mut axis = |bit| {
+        if mask & bit == 0 {
+            return 0.0;
+        }
+        values.next().map_or(0.0, |v| {
+            f64::from(v.integral) + f64::from(v.frac) / 4294967296.0
+        })
+    };
+    (axis(1u32), axis(2u32))
 }
 
 fn mouse_button(detail: i32) -> Option<MouseButton> {
@@ -276,25 +245,118 @@ fn mouse_button(detail: i32) -> Option<MouseButton> {
 }
 
 // Ubuntu's Xorg evdev/libinput keycodes are Linux input codes plus eight.
-// Physical positions match DOM KeyboardEvent.code regardless of text layout.
+// Physical positions match DOM KeyboardEvent.code regardless of text layout,
+// covering full 87 / 98 / 104 / 108 keyboard layouts (F-row, navigation cluster, and Numpad).
 fn key_code(xcode: i32) -> Option<&'static str> {
     Some(match xcode.checked_sub(8)? {
         1 => "Escape",
-        2 => "Digit1", 3 => "Digit2", 4 => "Digit3", 5 => "Digit4", 6 => "Digit5",
-        7 => "Digit6", 8 => "Digit7", 9 => "Digit8", 10 => "Digit9", 11 => "Digit0",
-        12 => "Minus", 13 => "Equal", 14 => "Backspace", 15 => "Tab",
-        16 => "KeyQ", 17 => "KeyW", 18 => "KeyE", 19 => "KeyR", 20 => "KeyT",
-        21 => "KeyY", 22 => "KeyU", 23 => "KeyI", 24 => "KeyO", 25 => "KeyP",
-        26 => "BracketLeft", 27 => "BracketRight", 28 => "Enter", 29 => "ControlLeft",
-        30 => "KeyA", 31 => "KeyS", 32 => "KeyD", 33 => "KeyF", 34 => "KeyG",
-        35 => "KeyH", 36 => "KeyJ", 37 => "KeyK", 38 => "KeyL",
-        39 => "Semicolon", 40 => "Quote", 41 => "Backquote", 42 => "ShiftLeft",
-        43 => "Backslash", 44 => "KeyZ", 45 => "KeyX", 46 => "KeyC", 47 => "KeyV",
-        48 => "KeyB", 49 => "KeyN", 50 => "KeyM", 51 => "Comma", 52 => "Period",
-        53 => "Slash", 54 => "ShiftRight", 56 => "AltLeft", 57 => "Space", 58 => "CapsLock",
-        96 => "NumpadEnter", 97 => "ControlRight", 100 => "AltRight",
-        103 => "ArrowUp", 105 => "ArrowLeft", 106 => "ArrowRight", 108 => "ArrowDown",
-        125 => "MetaLeft", 126 => "MetaRight",
+        2 => "Digit1",
+        3 => "Digit2",
+        4 => "Digit3",
+        5 => "Digit4",
+        6 => "Digit5",
+        7 => "Digit6",
+        8 => "Digit7",
+        9 => "Digit8",
+        10 => "Digit9",
+        11 => "Digit0",
+        12 => "Minus",
+        13 => "Equal",
+        14 => "Backspace",
+        15 => "Tab",
+        16 => "KeyQ",
+        17 => "KeyW",
+        18 => "KeyE",
+        19 => "KeyR",
+        20 => "KeyT",
+        21 => "KeyY",
+        22 => "KeyU",
+        23 => "KeyI",
+        24 => "KeyO",
+        25 => "KeyP",
+        26 => "BracketLeft",
+        27 => "BracketRight",
+        28 => "Enter",
+        29 => "ControlLeft",
+        30 => "KeyA",
+        31 => "KeyS",
+        32 => "KeyD",
+        33 => "KeyF",
+        34 => "KeyG",
+        35 => "KeyH",
+        36 => "KeyJ",
+        37 => "KeyK",
+        38 => "KeyL",
+        39 => "Semicolon",
+        40 => "Quote",
+        41 => "Backquote",
+        42 => "ShiftLeft",
+        43 => "Backslash",
+        44 => "KeyZ",
+        45 => "KeyX",
+        46 => "KeyC",
+        47 => "KeyV",
+        48 => "KeyB",
+        49 => "KeyN",
+        50 => "KeyM",
+        51 => "Comma",
+        52 => "Period",
+        53 => "Slash",
+        54 => "ShiftRight",
+        55 => "NumpadMultiply",
+        56 => "AltLeft",
+        57 => "Space",
+        58 => "CapsLock",
+        59 => "F1",
+        60 => "F2",
+        61 => "F3",
+        62 => "F4",
+        63 => "F5",
+        64 => "F6",
+        65 => "F7",
+        66 => "F8",
+        67 => "F9",
+        68 => "F10",
+        69 => "NumLock",
+        70 => "ScrollLock",
+        71 => "Numpad7",
+        72 => "Numpad8",
+        73 => "Numpad9",
+        74 => "NumpadSubtract",
+        75 => "Numpad4",
+        76 => "Numpad5",
+        77 => "Numpad6",
+        78 => "NumpadAdd",
+        79 => "Numpad1",
+        80 => "Numpad2",
+        81 => "Numpad3",
+        82 => "Numpad0",
+        83 => "NumpadDecimal",
+        86 => "IntlBackslash",
+        87 => "F11",
+        88 => "F12",
+        96 => "NumpadEnter",
+        97 => "ControlRight",
+        98 => "NumpadDivide",
+        99 => "PrintScreen",
+        100 => "AltRight",
+        102 => "Home",
+        103 => "ArrowUp",
+        104 => "PageUp",
+        105 => "ArrowLeft",
+        106 => "ArrowRight",
+        107 => "End",
+        108 => "ArrowDown",
+        109 => "PageDown",
+        110 => "Insert",
+        111 => "Delete",
+        113 => "AudioVolumeMute",
+        114 => "AudioVolumeDown",
+        115 => "AudioVolumeUp",
+        119 => "Pause",
+        125 => "MetaLeft",
+        126 => "MetaRight",
+        127 => "ContextMenu",
         _ => return None,
     })
 }
@@ -319,6 +381,29 @@ mod tests {
         assert_eq!(key_code(62), Some("ShiftRight"));
         assert_eq!(key_code(105), Some("ControlRight"));
         assert_eq!(key_code(113), Some("ArrowLeft"));
+        // Function row, navigation cluster, and full Numpad for 87/98/104/108 layouts
+        assert_eq!(key_code(59 + 8), Some("F1"));
+        assert_eq!(key_code(68 + 8), Some("F10"));
+        assert_eq!(key_code(87 + 8), Some("F11"));
+        assert_eq!(key_code(88 + 8), Some("F12"));
+        assert_eq!(key_code(102 + 8), Some("Home"));
+        assert_eq!(key_code(107 + 8), Some("End"));
+        assert_eq!(key_code(104 + 8), Some("PageUp"));
+        assert_eq!(key_code(109 + 8), Some("PageDown"));
+        assert_eq!(key_code(110 + 8), Some("Insert"));
+        assert_eq!(key_code(111 + 8), Some("Delete"));
+        assert_eq!(key_code(99 + 8), Some("PrintScreen"));
+        assert_eq!(key_code(70 + 8), Some("ScrollLock"));
+        assert_eq!(key_code(119 + 8), Some("Pause"));
+        assert_eq!(key_code(127 + 8), Some("ContextMenu"));
+        assert_eq!(key_code(69 + 8), Some("NumLock"));
+        assert_eq!(key_code(82 + 8), Some("Numpad0"));
+        assert_eq!(key_code(71 + 8), Some("Numpad7"));
+        assert_eq!(key_code(83 + 8), Some("NumpadDecimal"));
+        assert_eq!(key_code(78 + 8), Some("NumpadAdd"));
+        assert_eq!(key_code(74 + 8), Some("NumpadSubtract"));
+        assert_eq!(key_code(55 + 8), Some("NumpadMultiply"));
+        assert_eq!(key_code(98 + 8), Some("NumpadDivide"));
         assert_eq!(key_code(0), None);
         assert_eq!(key_code(i32::MIN), None);
         assert_eq!(key_code(255), None);
@@ -326,20 +411,25 @@ mod tests {
 
     #[test]
     fn decodes_sparse_motion_valuators() {
-        let mut values = [2.5, -4.0];
-        for (mut mask, expected) in [
+        let values = [
+            Fp3232 {
+                integral: 2,
+                frac: 1 << 31,
+            },
+            Fp3232 {
+                integral: -4,
+                frac: 0,
+            },
+        ];
+        for (mask, expected) in [
             (0b11, (2.5, -4.0)),
             (0b10, (0.0, 2.5)),
             (0b01, (2.5, 0.0)),
             (0b100, (0.0, 0.0)),
         ] {
-            let mut raw = xinput2::XIRawEvent::default();
-            raw.valuators.mask_len = 1;
-            raw.valuators.mask = &mut mask;
-            raw.raw_values = values.as_mut_ptr();
-            assert_eq!(unsafe { raw_motion(&raw) }, expected);
+            assert_eq!(raw_motion(mask, &values), expected);
         }
-        assert_eq!(unsafe { raw_motion(&xinput2::XIRawEvent::default()) }, (0.0, 0.0));
+        assert_eq!(raw_motion(3, &[]), (0.0, 0.0));
     }
 
     #[test]
@@ -354,34 +444,24 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         let (mut pressed, mut released) = (false, false);
         while Instant::now() < deadline && !(pressed && released) {
-            unsafe {
-                if (connection.xlib.XPending)(connection.display) == 0 {
-                    thread::sleep(EVENT_INTERVAL);
-                    continue;
-                }
-                let mut event: xlib::XEvent = std::mem::zeroed();
-                (connection.xlib.XNextEvent)(connection.display, &mut event);
-                if event.get_type() != xlib::GenericEvent {
-                    continue;
-                }
-                let cookie = &mut event.generic_event_cookie;
-                if cookie.extension != connection.opcode
-                    || (connection.xlib.XGetEventData)(connection.display, cookie) == 0
+            match connection.0.poll_for_event().unwrap() {
+                Some(Event::XinputRawKeyPress(raw))
+                    if key_code(raw.detail as i32) == Some("KeyA") =>
                 {
-                    continue;
+                    pressed = true
                 }
-                if !cookie.data.is_null()
-                    && matches!(cookie.evtype, xinput2::XI_RawKeyPress | xinput2::XI_RawKeyRelease)
+                Some(Event::XinputRawKeyRelease(raw))
+                    if key_code(raw.detail as i32) == Some("KeyA") =>
                 {
-                    let raw = &*cookie.data.cast::<xinput2::XIRawEvent>();
-                    if key_code(raw.detail) == Some("KeyA") {
-                        pressed |= cookie.evtype == xinput2::XI_RawKeyPress;
-                        released |= cookie.evtype == xinput2::XI_RawKeyRelease;
-                    }
+                    released = true
                 }
-                (connection.xlib.XFreeEventData)(connection.display, cookie);
+                None => thread::sleep(EVENT_INTERVAL),
+                _ => {}
             }
         }
-        assert!(pressed && released, "did not receive both raw key transitions");
+        assert!(
+            pressed && released,
+            "did not receive both raw key transitions"
+        );
     }
 }

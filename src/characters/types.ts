@@ -152,6 +152,7 @@ export interface HitRegion {
   readonly id: string;
   readonly path: Path2D;
   readonly transform: DOMMatrix;
+  readonly fillRule?: CanvasFillRule;
 }
 
 export type DeviceThemePreset = 'warm' | 'cool';

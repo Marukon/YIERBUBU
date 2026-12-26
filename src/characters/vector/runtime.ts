@@ -10,12 +10,13 @@ import type {
   DeviceTheme, HitRegion, MemberFrame, MemberInfo, MemberTransitionFrame, PackRuntime, ScenePoint,
 } from '../types';
 import {
-  compileVectorPack, pathCommandsToSvg, type CompiledAccessory, type CompiledLayer, type CompiledMember,
+  compileVectorPack, type CompiledAccessory, type CompiledLayer, type CompiledMember,
   type CompiledProp, type CompiledShape, type CompiledVectorPack,
 } from './compiler';
 import type { LayerDeformer, PathCommand, VectorPackData } from './schema';
 
 export interface VectorPackRuntime extends PackRuntime {
+  readonly hoverRegions: readonly HitRegion[];
   readonly controller: BehaviorController;
   readonly disposed: boolean;
   modelScale(memberId: string): number;
@@ -49,10 +50,41 @@ function buildLayerMatrix(
     .translate(-layer.pivotX, -layer.pivotY);
 }
 
-/**
- * Evaluates G1 morphTargets + local control-point deformers for a single shape.
- * Fast-path returns the precompiled static Path2D with zero allocations when inactive.
- */
+function buildPath2DFromCommands(commands: ReadonlyArray<ReadonlyArray<string | number>>): Path2D {
+  const path = new Path2D();
+  for (let i = 0; i < commands.length; i += 1) {
+    const cmd = commands[i];
+    switch (cmd[0]) {
+      case 'M':
+        path.moveTo(cmd[1] as number, cmd[2] as number);
+        break;
+      case 'L':
+        path.lineTo(cmd[1] as number, cmd[2] as number);
+        break;
+      case 'Q':
+        path.quadraticCurveTo(cmd[1] as number, cmd[2] as number, cmd[3] as number, cmd[4] as number);
+        break;
+      case 'C':
+        path.bezierCurveTo(
+          cmd[1] as number,
+          cmd[2] as number,
+          cmd[3] as number,
+          cmd[4] as number,
+          cmd[5] as number,
+          cmd[6] as number,
+        );
+        break;
+      case 'Z':
+        path.closePath();
+        break;
+    }
+  }
+  return path;
+}
+// A frame is drawn synchronously. Each compiled shape can reuse its scratch
+// coordinates without changing the immutable base or retaining disposed packs.
+const deformationBuffers = new WeakMap<CompiledShape, (string | number)[][]>();
+
 function resolveShapePath(
   shape: CompiledShape,
   shapeDeformers: readonly LayerDeformer[] | undefined,
@@ -93,8 +125,17 @@ function resolveShapePath(
 
   if (!activeMorphEntries && !activeDeformers) return shape.path;
 
-  // Clone base commands into mutable numeric arrays
-  const mutable: Array<(string | number)[]> = shape.commands.map((cmd) => [...cmd]);
+  let mutable = deformationBuffers.get(shape);
+  if (!mutable) {
+    mutable = shape.commands.map(cmd => [...cmd]);
+    deformationBuffers.set(shape, mutable);
+  } else {
+    for (let i = 0; i < mutable.length; i++) {
+      const dst = mutable[i];
+      const src = shape.commands[i];
+      for (let k = 1; k < dst.length; k++) dst[k] = src[k];
+    }
+  }
 
   // 1. Apply topology-paired morph target interpolation
   if (activeMorphEntries) {
@@ -125,7 +166,7 @@ function resolveShapePath(
     }
   }
 
-  return new Path2D(pathCommandsToSvg(mutable as unknown as readonly PathCommand[]));
+  return buildPath2DFromCommands(mutable);
 }
 
 function paintShapes(
@@ -410,6 +451,7 @@ export function createVectorPackRuntime(packData: VectorPackData): VectorPackRun
   const instanceId = allocateRuntimeInstanceId();
   const controller = new BehaviorController();
   let disposed = false;
+  let hoverRegions: HitRegion[] = [];
   let lastSample: BehaviorSample = emptyBehaviorSample();
   let lastDrawnMemberId: string = compiled.members[0].id;
 
@@ -509,6 +551,7 @@ export function createVectorPackRuntime(packData: VectorPackData): VectorPackRun
   }
 
   function drawMember(ctx: CanvasRenderingContext2D, frame: MemberFrame): readonly HitRegion[] {
+    hoverRegions = [];
     lastDrawnMemberId = frame.memberId;
     const primaryMember = frame.transition?.kind === 'handoff'
       ? requireCompiledMember(frame.transition.fromMemberId)
@@ -620,7 +663,7 @@ export function createVectorPackRuntime(packData: VectorPackData): VectorPackRun
     }
 
     // 6. Build HitRegion[] ONLY for hitAreas bound to registered pointer triggers
-    if (frame.transition || primaryMember.registeredPointerAreas.size === 0) {
+    if (frame.transition) {
       return [];
     }
     const regions: HitRegion[] = [];
@@ -635,6 +678,20 @@ export function createVectorPackRuntime(packData: VectorPackData): VectorPackRun
         transform: sceneTransform.multiply(localToScene),
       });
     }
+    // Layer outlines remain available for hover without pointer actions.
+    for (const layer of primaryMember.layers) {
+      const matrix = layerMatrices.get(layer.id);
+      if (!matrix || (sample.layers.get(layer.id)?.opacity ?? 1) <= 0.001) continue;
+      for (const shape of layer.shapes) {
+        if (!shape.fill || shape.fill === 'none' || shape.fill === 'transparent' || shape.opacity <= 0) continue;
+        hoverRegions.push({
+          id: layer.id,
+          path: shape.path,
+          transform: sceneTransform.multiply(matrix),
+          fillRule: shape.fillRule,
+        });
+      }
+    }
     return regions;
   }
 
@@ -644,6 +701,7 @@ export function createVectorPackRuntime(packData: VectorPackData): VectorPackRun
     members: membersInfo,
     handoffs: compiled.handoffs,
     controller,
+    get hoverRegions() { return hoverRegions; },
     get disposed() {
       return disposed;
     },
@@ -669,6 +727,7 @@ export function createVectorPackRuntime(packData: VectorPackData): VectorPackRun
     },
     dispose() {
       disposed = true;
+      hoverRegions = [];
       controller.reset();
       lastSample = emptyBehaviorSample();
       activeMembers = null;

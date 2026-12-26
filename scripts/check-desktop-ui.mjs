@@ -114,6 +114,11 @@ async function withPage(port, width, height, initScript, fn) {
       deviceScaleFactor: 1,
       mobile: false,
     });
+    // Windows Server CI disables OS animations by default, which maps to
+    // prefers-reduced-motion: reduce in Chromium and suppresses AI reactions.
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    });
     if (initScript) {
       await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
     }
@@ -153,9 +158,13 @@ function assert(cond, msg) {
 // pointer capture are simulated. Observe the actual canvas, never call the runtime.
 function installPetMock(pack, mac = false) {
   const handlers = {};
+  const realDelay = window.setTimeout.bind(window);
+  let warm;
+  window.requestIdleCallback = callback => { warm = callback; };
   let ready;
   const startup = new Promise(resolve => { ready = resolve; });
   let version = 1;
+  let requestSeq = 0;
   const packId = pack?.manifest.id ?? 'builtin.yierbubu';
   const prefs = {
     character: '一二', devicesFacePet: false, keyProjection: !pack, opacity: 100, powerSaving: false,
@@ -183,7 +192,7 @@ function installPetMock(pack, mac = false) {
       }
       if (command === 'load_character_pack') return pack;
       if (command === 'set_character_selection') {
-        if (args.requestSeq !== version) throw new Error('Bad request sequence');
+        if (args.requestSeq !== requestSeq) throw new Error('Bad request sequence');
         const snapshot = { ...args, version: ++version };
         emit('pet-character-selection', snapshot);
         return snapshot;
@@ -240,7 +249,7 @@ function installPetMock(pack, mac = false) {
       a === 1 && d === 1 && x === 180 && Math.abs(y - 168 - dy) < 0.01);
     const settle = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
     const switchTo = async memberId => {
-      emit('pet-activate-selection', { requestSeq: version, selection: selection(memberId) });
+      emit('pet-activate-selection', { requestSeq: ++requestSeq, selection: selection(memberId) });
       await settle();
     };
     if (!pack) {
@@ -249,6 +258,7 @@ function installPetMock(pack, mac = false) {
       Math.random = () => 0.9;
       ready();
       await settle();
+      await warm();
       const label = () => canvas.getAttribute('aria-label');
       const wearing = member => check(label() === member + '戴着耳机坐在键盘和鼠标前', 'Expected headphones, got ' + label());
       const checkPhoneIdle = (member, headphoneStroke) => {
@@ -1197,6 +1207,14 @@ function installPetMock(pack, mac = false) {
         check(unlocked.includes('松开 Caps'), 'Caps Lock keyup did not finish the key press: ' + unlocked);
       }
 
+      const stage = canvas.closest('.scene-stage');
+      const readPixels = ctx.getImageData;
+      ctx.getImageData = () => { throw new Error('Hover performed a pixel readback'); };
+      emit('pet-pass-through-cursor', { x: 0.5, y: 0.5 });
+      check(Number(stage.style.opacity) < 1, 'Hover missed the pet');
+      emit('pet-pass-through-cursor', { x: 0, y: 0 });
+      check(stage.style.opacity === '1', 'Transparent corner captured hover');
+      ctx.getImageData = readPixels;
       // Simulate Win+L lock screen where key-up is lost and backend emits reset.
       emit('pet-input', { kind: 'backgroundKey', code: 'MetaLeft', down: true });
       emit('pet-input', { kind: 'backgroundKey', code: 'KeyL', down: true });
@@ -1207,17 +1225,21 @@ function installPetMock(pack, mac = false) {
       check(document.querySelector('#press-status').textContent === '', 'Reset did not clear stuck lock-screen keys');
       await switchTo('bubu');
       tick(300);
+      check(version === 1, 'Saved a selection before take-off finished');
       check(label().includes('摘下耳机'), 'Switch skipped take-off');
       await switchTo('yier');
       tick(9000);
       wearing('一二');
 
+      await settle();
+      const beforeHandoff = version;
       // Hold MetaLeft across a character-switch headphone take-off (which blocks input
       // without clearing held keys) and send reset mid-transition.
       emit('pet-input', { kind: 'backgroundKey', code: 'MetaLeft', down: true });
       tick(32);
       await switchTo('bubu');
       tick(300);
+      check(version === beforeHandoff, 'Saved a selection before take-off finished');
       check(label().includes('摘下耳机'), 'Switch skipped take-off');
       emit('pet-input', { kind: 'reset' });
       // Once take-off completes and handoff starts, input is unblocked before put-on runs.
@@ -1229,7 +1251,17 @@ function installPetMock(pack, mac = false) {
         'Reset during headphone transition did not clear held key',
       );
       emit('pet-input', { kind: 'backgroundKey', code: 'MetaLeft', down: false });
-      tick(9000);
+      emit('pet-interact', 'boba');
+      emit('pet-interact', 'tea');
+      tick(3000);
+      await settle();
+      check(version === beforeHandoff, 'Saved a selection midway through handoff');
+      check(label().includes('正在交接给布布'), 'A menu request interrupted the handoff');
+      tick(2000);
+      await settle();
+      check(version === beforeHandoff + 1, 'Expected exactly one completed handoff');
+      check(label().includes('布布正在喝热茶'), 'Last menu request was lost during handoff');
+      tick(9500);
       wearing('布布');
 
       aiReactions('布布');
@@ -1377,6 +1409,9 @@ function installPetMock(pack, mac = false) {
     }
     ready();
     await settle();
+    // The external runtime is fetched on demand. Keep the animation clock
+    // frozen while allowing real network tasks to finish.
+    for (let i = 0; i < 200 && !translated(21); i++) await new Promise(resolve => realDelay(resolve, 10));
     check(translated(21), 'Missing external entrance');
     tick(480);
     check(!translated(21), 'Entrance did not finish');
@@ -1455,6 +1490,20 @@ function installPetMock(pack, mac = false) {
     tick(400);
     check(canvas.getAttribute('aria-label') === '小芽' && !translated(-18), 'Handoff did not finish');
     check(hats.join() === '#3102ff', 'Incoming accessory missing after handoff');
+    // Hover must work on visible artwork even for members without pointer actions.
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let hovered = false;
+    for (let y = 40; y < canvas.height * .5 && !hovered; y += 8) {
+      for (let x = Math.floor(canvas.width * .25); x < canvas.width * .75; x += 8) {
+        if (pixels[(y * canvas.width + x) * 4 + 3] !== 255) continue;
+        emit('pet-pass-through-cursor', { x: x / canvas.width, y: y / canvas.height });
+        if (canvas.closest('.scene-stage').style.opacity === '0.5') { hovered = true; break; }
+      }
+    }
+    check(hovered, 'External artwork did not fade on hover');
+    emit('pet-pass-through-cursor', { x: 0.02, y: 0.02 });
+    check(canvas.closest('.scene-stage').style.opacity !== '0.5', 'Empty background faded on hover');
+    emit('pet-pass-through-cursor', null);
     const idleFrames = frames;
     tick(4200);
     check(frames > idleFrames && frames < idleFrames + 24, 'Zero-action member must blink and sleep between blinks');
@@ -1649,6 +1698,7 @@ async function runTests(port, baseUrl) {
             return window.__mockState.packs;
           }
           if (cmd === 'request_character_selection') {
+            if (window.__mockState.holdSelection) return { status: 'requested', requestSeq: 12 };
             if (window.__mockState.deferNext) {
               window.__mockState.deferNext = false;
               return { status: 'deferred', requestSeq: 10 };
@@ -1771,6 +1821,41 @@ async function runTests(port, baseUrl) {
         && window.__mockState.invokes.at(-1).cmd === 'clear_ai_sessions';
     `);
     assert(ai, 'AI settings should default off, preserve the other tool, and support clearing');
+    const rapidSelection = await evalJson(`
+      const state = window.__mockState;
+      state.emit('pet-character-selection', { selection: { packId: 'builtin.yierbubu', memberId: 'yier' }, version: 3 });
+      state.holdSelection = true;
+      const [first, second] = document.querySelectorAll('input[name="character"]');
+      second.click();
+      await new Promise(r => setTimeout(r, 0));
+      const secondCheckedWhilePending = second.checked && !first.checked;
+      first.click();
+      await new Promise(r => setTimeout(r, 0));
+      const firstCheckedAfterRevert = first.checked && !second.checked;
+      // Switching to an external member updates pressed/switch state before commit and rolls back on cancel.
+      document.querySelector('.pack-card[data-pack-id="example.sprouts"] .pack-member-btn').click();
+      await new Promise(r => setTimeout(r, 0));
+      const sproutsAfterClick = document.querySelector('.pack-card[data-pack-id="example.sprouts"]');
+      const extPendingOk = sproutsAfterClick.querySelector('.pack-member-btn').getAttribute('aria-pressed') === 'true'
+        && !document.querySelector('#switch-builtin-action').hidden
+        && sproutsAfterClick.querySelector('.pack-uninstall-btn').textContent !== '使用中';
+      state.emit('pet-selection-target-changed', null);
+      await new Promise(r => setTimeout(r, 0));
+      const sproutsAfterCancel = document.querySelector('.pack-card[data-pack-id="example.sprouts"]');
+      const rolledBackOk = first.checked
+        && sproutsAfterCancel.querySelector('.pack-member-btn').getAttribute('aria-pressed') === 'false'
+        && document.querySelector('#switch-builtin-action').hidden;
+      state.holdSelection = false;
+      const requests = state.invokes.filter(i => i.cmd === 'request_character_selection').slice(-3).map(i => i.args.selection.memberId);
+      state.selectionVersion = 4;
+      state.emit('pet-character-selection', { selection: state.selection, version: 4 });
+      return { requests, secondCheckedWhilePending, firstCheckedAfterRevert, extPendingOk, rolledBackOk };
+    `);
+    assert(rapidSelection.requests.join() === 'bubu,yier,leaf', 'Expected bubu,yier,leaf requests, got ' + rapidSelection.requests.join());
+    assert(rapidSelection.secondCheckedWhilePending, 'Radio snapped back to saved character while handoff was pending');
+    assert(rapidSelection.firstCheckedAfterRevert, 'Clicking saved radio did not revert target state');
+    assert(rapidSelection.extPendingOk, 'External member pending target UI did not update before commit');
+    assert(rapidSelection.rolledBackOk, 'pet-selection-target-changed(null) did not roll back UI to saved selection');
     const powerToggle = await evalJson(`
       const input = document.querySelector('input[name="powerSaving"]');
       if (!input?.getClientRects().length || input.checked) return false;
@@ -1962,6 +2047,20 @@ async function runTests(port, baseUrl) {
       const builtinInteractVisible = !document.querySelector('#interact-trigger').hidden;
       const builtinTheme = document.documentElement.dataset.theme;
       const builtinSwitch = document.querySelector('#switch-character').textContent;
+      // Pending handoff updates switch target and survives pet-preferences broadcasts.
+      window.__menuMock.state = {
+        ...window.__menuMock.state,
+        character: '一二',
+        isBuiltin: true,
+        theme: 'warm',
+        switchLabel: '让一二交班',
+      };
+      window.__menuMock.emit('pet-selection-target-changed', { packId: 'builtin.yierbubu', memberId: 'bubu' });
+      await new Promise((r) => setTimeout(r, 80));
+      const pendingSwitch = document.querySelector('#switch-character').textContent;
+      window.__menuMock.emit('pet-preferences', { character: '一二' });
+      await new Promise((r) => setTimeout(r, 80));
+      const pendingSwitchAfterPrefs = document.querySelector('#switch-character').textContent;
       if (document.querySelector('#submenu-do [data-interact]')?.dataset.interact !== 'headStack') {
         throw new Error('Head stack should be first in the builtin action submenu');
       }
@@ -2077,6 +2176,8 @@ async function runTests(port, baseUrl) {
         builtinInteractVisible,
         builtinTheme,
         builtinSwitch,
+        pendingSwitch,
+        pendingSwitchAfterPrefs,
         zeroInteractHidden,
         zeroTheme,
         zeroSwitch,
@@ -2098,6 +2199,7 @@ async function runTests(port, baseUrl) {
     `);
 
     assert(menuChecks.builtinInteractVisible && menuChecks.builtinTheme === 'warm', `Builtin menu check failed: ${JSON.stringify(menuChecks)}`);
+    assert(menuChecks.pendingSwitch === '让一二交班' && menuChecks.pendingSwitchAfterPrefs === '让一二交班', `Pending handoff menu label failed: ${JSON.stringify(menuChecks)}`);
     assert(menuChecks.zeroInteractHidden && menuChecks.zeroTheme === 'cool' && menuChecks.zeroSwitch === '叫小芽来顶班', `0-action external menu failed: ${JSON.stringify(menuChecks)}`);
     assert(menuChecks.zeroSwitchAfterPrefs === '叫小芽来顶班', 'pet-preferences must not clobber external pack menu label');
     assert(menuChecks.zeroFit.width < menuChecks.builtinFit.width - 100, `0-action menu width should collapse to root-only: ${menuChecks.zeroFit.width} vs ${menuChecks.builtinFit.width}`);
@@ -2153,6 +2255,11 @@ async function main() {
       cwd: REPO_ROOT,
       stdio: 'pipe',
     });
+    const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+    const scripts = [...html.matchAll(/(?:href|src)="([^"]+\.js)"/g)].map(match => match[1]);
+    const bytes = scripts.reduce((total, file) => total + fs.statSync(path.join(outDir, file)).size, 0);
+    if (!scripts.length || bytes > 350_000) throw new Error('Unexpected startup JS size ' + bytes);
+    console.log('Startup JS including preloads:', bytes, 'bytes');
     const started = await startStaticServer(outDir);
     server = started.server;
     chrome = await launchChrome(resolvedBrowser);

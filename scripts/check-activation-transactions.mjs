@@ -96,6 +96,7 @@ function deferred() {
   let activeRt = initialRt;
   let lastCandidate = null;
   let failMode = 'commit';
+  const cancelled = [];
 
   const coord = new ActivationCoordinator({
     isHidden: () => false,
@@ -106,6 +107,7 @@ function deferred() {
       lastCandidate = makeRuntime(sel.packId);
       return lastCandidate;
     },
+    activationFailed(seq) { cancelled.push(seq); },
     async commitSelection() {
       throw new Error('ERR_SETTINGS_SAVE_FAILED');
     },
@@ -118,14 +120,15 @@ function deferred() {
     },
   }, 1);
 
-  const commitFail = await coord.request({ packId: 'pack.fail', memberId: 'a' });
+  const commitFail = await coord.request({ packId: 'pack.fail', memberId: 'a' }, { requestSeq: 7 });
   assert.equal(commitFail.status, 'failed');
   assert.equal(lastCandidate.disposed, 1, 'Candidate must be disposed when commit fails');
   assert.equal(activeRt, initialRt);
   assert.equal(initialRt.disposed, 0);
 
   failMode = 'prepare';
-  const prepFail = await coord.request({ packId: 'pack.uninstalled', memberId: 'a' });
+  const prepFail = await coord.request({ packId: 'pack.uninstalled', memberId: 'a' }, { requestSeq: 8 });
+  assert.deepEqual(cancelled, [7, 8], 'Failures must promptly release the matching activation');
   assert.equal(prepFail.status, 'failed');
   assert.equal(activeRt, initialRt);
 }

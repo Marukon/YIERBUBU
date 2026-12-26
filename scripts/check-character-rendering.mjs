@@ -132,7 +132,7 @@ export { smoothStep } from './src/drawUtils';
 
 function bundleSource(dir, globalName, outFile, includeRuntime = false) {
   const runtimeExports = includeRuntime
-    ? `\nexport { createBuiltinPackRuntime } from './src/characters/builtin/runtime';\nexport { legacyCharacterToRef } from './src/characters/builtin/catalog';\nexport { CharacterRuntimeHost, hitTestRegionById } from './src/characters/runtime';\n`
+    ? `\nexport { createBuiltinPackRuntime, preloadBuiltinArtwork } from './src/characters/builtin/runtime';\nexport { legacyCharacterToRef } from './src/characters/builtin/catalog';\nexport { CharacterRuntimeHost, hitTestRegionById } from './src/characters/runtime';\n`
     : '';
   const entry = path.join(dir, 'harness-entry.ts');
   fs.writeFileSync(entry, HARNESS_ENTRY_TS + runtimeExports, 'utf8');
@@ -141,10 +141,11 @@ function bundleSource(dir, globalName, outFile, includeRuntime = false) {
 
 function buildRunnerScript(mode, viaRuntime = false) {
   return `
-window.__runBaseline = function runBaseline() {
+window.__runBaseline = async function runBaseline() {
   const MODE = ${JSON.stringify(mode)};
   const VIA_RUNTIME = ${JSON.stringify(viaRuntime)};
   const startedAt = performance.now();
+  if (VIA_RUNTIME) await window.current.preloadBuiltinArtwork();
   const runtimeHost = VIA_RUNTIME && window.current.createBuiltinPackRuntime
     ? new window.current.CharacterRuntimeHost(window.current.createBuiltinPackRuntime(), 'yier')
     : null;
@@ -1223,7 +1224,7 @@ async function runInHeadlessBrowser(browserBin, htmlContent) {
     await loaded;
 
     const evalRes = await send('Runtime.evaluate', {
-      expression: 'JSON.stringify(window.__runBaseline())',
+      expression: 'window.__runBaseline().then(JSON.stringify)',
       returnByValue: true,
       awaitPromise: true,
     });

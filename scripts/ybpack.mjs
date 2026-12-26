@@ -23,6 +23,10 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES = 16 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_LICENSE_BYTES = 64 * 1024;
+const MAX_ARCHIVE_ENTRIES = 16;
+const NESTED_ARCHIVE_EXTS = ['.zip', '.ybpack', '.tar', '.gz', '.tgz', '.7z', '.rar'];
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
 
 // Precomputed IEEE 802.3 CRC-32 table
 const CRC_TABLE = new Uint32Array(256);
@@ -59,7 +63,7 @@ function validateEntryPath(rawName) {
     return { code: 'ERR_ARCHIVE_ENTRY', field: rawName, message: `Path traversal or empty segment is forbidden: ${rawName}` };
   }
   const lower = rawName.toLowerCase();
-  if (lower.endsWith('.zip') || lower.endsWith('.ybpack')) {
+  if (NESTED_ARCHIVE_EXTS.some((ext) => lower.endsWith(ext))) {
     return { code: 'ERR_ARCHIVE_ENTRY', field: rawName, message: `Nested archive is forbidden: ${rawName}` };
   }
   if (!isAllowedEntryName(rawName)) {
@@ -103,6 +107,9 @@ function readRestrictedZip(filePath) {
   const cdOffset = buf.readUInt32LE(eocdOff + 16);
   if (cdOffset + cdSize > eocdOff) {
     return { ok: false, errors: [{ code: 'ERR_ARCHIVE_CORRUPT', field: 'archive', message: 'Central directory extends past archive bounds' }] };
+  }
+  if (totalEntries > MAX_ARCHIVE_ENTRIES) {
+    return { ok: false, errors: [{ code: 'ERR_LIMIT_EXCEEDED', field: 'archive', message: `Archive contains too many entries (${totalEntries} > ${MAX_ARCHIVE_ENTRIES})` }] };
   }
 
   const entries = new Map();
@@ -196,6 +203,18 @@ function readRestrictedZip(filePath) {
       errors.push({ code: 'ERR_LIMIT_EXCEEDED', field: 'manifest.json', message: `manifest.json (${data.length} B) exceeds ${MAX_MANIFEST_BYTES} B` });
       continue;
     }
+    if (name === 'LICENSE.txt') {
+      if (data.length > MAX_LICENSE_BYTES) {
+        errors.push({ code: 'ERR_LIMIT_EXCEEDED', field: 'LICENSE.txt', message: `LICENSE.txt (${data.length} B) exceeds ${MAX_LICENSE_BYTES} B` });
+        continue;
+      }
+      try {
+        STRICT_UTF8.decode(data);
+      } catch {
+        errors.push({ code: 'ERR_INVALID_TYPE', field: 'LICENSE.txt', message: 'LICENSE.txt must be valid UTF-8 plain text' });
+        continue;
+      }
+    }
     entries.set(name, data);
   }
 
@@ -251,7 +270,23 @@ function readSourceDirectory(dirPath) {
         errors.push({ code: 'ERR_LIMIT_EXCEEDED', field: 'manifest.json', message: `manifest.json (${data.length} B) exceeds ${MAX_MANIFEST_BYTES} B` });
         continue;
       }
+      if (rel === 'LICENSE.txt') {
+        if (data.length > MAX_LICENSE_BYTES) {
+          errors.push({ code: 'ERR_LIMIT_EXCEEDED', field: 'LICENSE.txt', message: `LICENSE.txt (${data.length} B) exceeds ${MAX_LICENSE_BYTES} B` });
+          continue;
+        }
+        try {
+          STRICT_UTF8.decode(data);
+        } catch {
+          errors.push({ code: 'ERR_INVALID_TYPE', field: 'LICENSE.txt', message: 'LICENSE.txt must be valid UTF-8 plain text' });
+          continue;
+        }
+      }
       entries.set(rel, data);
+      if (entries.size > MAX_ARCHIVE_ENTRIES) {
+        errors.push({ code: 'ERR_LIMIT_EXCEEDED', field: 'archive', message: `Pack contains too many files (max ${MAX_ARCHIVE_ENTRIES})` });
+        return;
+      }
     }
   }
 
@@ -342,16 +377,29 @@ async function loadSchemaValidator() {
   return import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
 }
 
+function countShapesCommands(shapes) {
+  let count = 0;
+  for (const shape of shapes ?? []) {
+    count += shape.commands?.length ?? 0;
+    if (shape.morphTargets && typeof shape.morphTargets === 'object') {
+      for (const cmds of Object.values(shape.morphTargets)) {
+        count += Array.isArray(cmds) ? cmds.length : 0;
+      }
+    }
+  }
+  return count;
+}
+
 function countPathCommands(model) {
   let count = 0;
   for (const layer of model.layers ?? []) {
-    for (const shape of layer.shapes ?? []) {
-      count += shape.commands?.length ?? 0;
-    }
+    count += countShapesCommands(layer.shapes);
   }
-  for (const shape of model.arms?.leftPawShapes ?? []) count += shape.commands?.length ?? 0;
-  for (const shape of model.arms?.rightPawShapes ?? []) count += shape.commands?.length ?? 0;
+  count += countShapesCommands(model.arms?.leftPawShapes);
+  count += countShapesCommands(model.arms?.rightPawShapes);
   for (const area of model.hitAreas ?? []) count += area.commands?.length ?? 0;
+  for (const prop of model.props ?? []) count += countShapesCommands(prop.shapes);
+  for (const acc of model.accessories ?? []) count += countShapesCommands(acc.shapes);
   return count;
 }
 
@@ -362,7 +410,7 @@ async function validateEntries(entries) {
   }
   let manifest;
   try {
-    manifest = JSON.parse(manifestRaw.toString('utf8'));
+    manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(manifestRaw));
   } catch (err) {
     return { ok: false, errors: [{ code: 'ERR_INVALID_JSON', field: 'manifest.json', message: `Invalid JSON in manifest.json: ${err.message}` }] };
   }
@@ -389,7 +437,7 @@ async function validateEntries(entries) {
     const raw = entries.get(modelPath);
     if (!raw) continue; // validator will report ERR_MISSING_MODEL
     try {
-      models[modelPath] = JSON.parse(raw.toString('utf8'));
+      models[modelPath] = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
     } catch (err) {
       return { ok: false, errors: [{ code: 'ERR_INVALID_JSON', field: modelPath, message: `Invalid JSON in ${modelPath}: ${err.message}` }] };
     }

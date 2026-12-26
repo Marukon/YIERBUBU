@@ -8,12 +8,13 @@ mod tests;
 use self::sessions::{Event, Preferences, Sessions, Snapshot, Tool};
 use std::{
     fs,
-    io::{self, Write},
+    io,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
 use tauri::{Emitter, Manager, State, WebviewWindow};
 
 fn now() -> u64 {
@@ -29,28 +30,19 @@ enum FileKind {
 }
 
 fn save(path: &Path, data: &[u8], kind: FileKind) -> io::Result<()> {
-    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(dir)?;
-    if matches!(kind, FileKind::Endpoint) && dir.symlink_metadata()?.file_type().is_symlink() {
-        return Err(io::ErrorKind::InvalidInput.into());
+    if matches!(kind, FileKind::Endpoint) {
+        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        fs::create_dir_all(dir)?;
+        if dir.symlink_metadata()?.file_type().is_symlink() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
     }
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    let result = file.write_all(data).and_then(|_| {
-        drop(file);
-        fs::rename(&tmp, path)
-    });
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
+    crate::atomic_file::write(path, data)
 }
 
 fn is_shutdown(len: usize, from: SocketAddr, local: SocketAddr) -> bool {

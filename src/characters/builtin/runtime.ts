@@ -4,21 +4,13 @@ import {
 } from '../../bearScene';
 import { aiAnimations, registerAiAnimations } from '../../aiMotion';
 import { builtinAiAnimations } from '../../aiVectorActions';
-import { drawCheekPinchFrame } from '../../cheekPinch';
-import { drawCheekRubFrame } from '../../cheekRub';
-import { drawCharacterSwitch, switchHoldUntil } from '../../characterSwitch';
 import { smoothStep } from '../../drawUtils';
 import { BEIHAI_BEAR_MODEL_ID, EARPODS_MODEL_ID, resolveAirPodsMaxColor, resolveBeihaiBearColor } from '../../accessories';
 import { drawEntrance } from '../../entrance';
-import { drawExit, exitHoldUntil, exitMs } from '../../exit';
-import { drawTeamScene } from '../../teamScene';
 import { drawOverEarTransitionFrame, drawEarPodsTransitionFrame } from '../../headphones';
-import { drawHeadStackFrame } from '../../headStack';
 import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from '../../fishing';
 import { fishingChairMotion, fishingEnterMs, fishingHandoff } from '../../fishingChairMotion';
 import type { DeskIdlePose } from '../../idleActions';
-import { drawMakeupFrame } from '../../makeup';
-import { drawStretchFrame } from '../../stretch';
 import { stretchChairMotion } from '../../stretchMotion';
 import { COOL_DEVICE_THEME, WARM_DEVICE_THEME } from '../deviceTheme';
 import { allocateRuntimeInstanceId } from '../runtime';
@@ -29,6 +21,25 @@ import { BUILTIN_BUBU_ACTIONS, BUILTIN_HANDOFFS, BUILTIN_YIER_ACTIONS } from './
 import { BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER, BUILTIN_PACK_ID } from './catalog';
 
 registerAiAnimations(builtinAiAnimations);
+
+// Keep the entrance and normal typing scene synchronous. Idle prefetch and
+// the first interaction share one import, including on engines without rIC.
+type Artwork = typeof import('./artwork');
+let artwork: Artwork | undefined;
+let loading: Promise<void> | undefined;
+
+export function preloadBuiltinArtwork(): Promise<void> {
+  return loading ??= import('./artwork').then(module => {
+    artwork = module;
+  }).catch(error => {
+    loading = undefined;
+    throw error;
+  });
+}
+
+export function teamSceneHoldUntil(...args: Parameters<Artwork['teamSceneHoldUntil']>): number {
+  return artwork?.teamSceneHoldUntil(...args) ?? 0;
+}
 
 const fishingCycleStartMs = fishingEnterMs * fishingHandoff;
 const fishingEntryOffsetMs = 62;
@@ -62,8 +73,10 @@ export function createBuiltinPackRuntime(): PackRuntime {
   }
 
   function transitionHoldUntil(transition: MemberTransitionFrame): number {
-    if (transition.kind === 'handoff') return switchHoldUntil(transition.elapsedMs);
-    if (transition.kind === 'exit') return exitHoldUntil(transition.elapsedMs);
+    const art = artwork;
+    if (!art) return 0;
+    if (transition.kind === 'handoff') return art.switchHoldUntil(transition.elapsedMs);
+    if (transition.kind === 'exit') return art.exitHoldUntil(transition.elapsedMs);
     return 0;
   }
 
@@ -73,19 +86,27 @@ export function createBuiltinPackRuntime(): PackRuntime {
     const leftPaw = frame.leftPaw as PawMotion | null;
     const rightPaw = frame.rightPaw as PawMotion | null;
 
+    const art = artwork;
+    function loadingFrame() {
+      if (!loading) void preloadBuiltinArtwork().catch(console.error);
+      return headHitAreaToRegions(drawBearScene(ctx, leftPaw, rightPaw, workstation, character,
+        frame.facing, frame.headRub, frame.sweat));
+    }
+
     // 1. Exclusive transitions (exit / entrance / handoff)
+    if (frame.transition?.kind === 'entrance') {
+      drawEntrance(ctx, frame.transition.elapsedMs, character, workstation);
+      return [];
+    }
     if (frame.transition) {
+      if (!art) return loadingFrame();
       if (frame.transition.kind === 'exit') {
-        drawExit(ctx, Math.min(frame.transition.elapsedMs, exitMs), character, workstation);
-        return [];
-      }
-      if (frame.transition.kind === 'entrance') {
-        drawEntrance(ctx, frame.transition.elapsedMs, character, workstation);
+        art.drawExit(ctx, Math.min(frame.transition.elapsedMs, art.exitMs), character, workstation);
         return [];
       }
       const from = builtinMemberToLegacyCharacter(frame.transition.fromMemberId);
       const to = builtinMemberToLegacyCharacter(frame.transition.toMemberId);
-      drawCharacterSwitch(ctx, frame.transition.elapsedMs, from, to, frame.facing, workstation);
+      art.drawCharacterSwitch(ctx, frame.transition.elapsedMs, from, to, frame.facing, workstation);
       return [];
     }
 
@@ -102,14 +123,16 @@ export function createBuiltinPackRuntime(): PackRuntime {
 
     // 2. Exclusive cheek pinch gesture
     if (frame.cheekPinch && frame.cheekPinch.amount > 0) {
+      if (!art) return loadingFrame();
       return headHitAreaToRegions(
-        drawCheekPinchFrame(ctx, workstation, character, frame.cheekPinch, worn),
+        art.drawCheekPinchFrame(ctx, workstation, character, frame.cheekPinch, worn),
       );
     }
 
     // 2.5 Paired AI collaboration scene (teamCode / teamReview / teamHighFive / guestExit)
     if (frame.team) {
-      drawTeamScene(ctx, frame.team.snapshot, character, workstation, worn, {
+      if (!art) return loadingFrame();
+      art.drawTeamScene(ctx, frame.team.snapshot, character, workstation, worn, {
         leftPaw,
         rightPaw,
         headRub: frame.headRub,
@@ -131,28 +154,32 @@ export function createBuiltinPackRuntime(): PackRuntime {
       deskIdle = null;
     }
     if (deskIdle?.kind === 'headStack') {
-      drawHeadStackFrame(ctx, workstation, character, deskIdle.pose, worn);
+      if (!art) return loadingFrame();
+      art.drawHeadStackFrame(ctx, workstation, character, deskIdle.pose, worn);
       return [];
     }
     if (deskIdle?.kind === 'makeup') {
-      return headHitAreaToRegions(drawMakeupFrame(ctx, workstation, deskIdle.pose));
+      if (!art) return loadingFrame();
+      return headHitAreaToRegions(art.drawMakeupFrame(ctx, workstation, deskIdle.pose));
     }
     if (deskIdle?.kind === 'cheekRub') {
+      if (!art) return loadingFrame();
       const offsetY = frame.sceneOffsetY ?? 0;
       if (offsetY !== 0) {
         ctx.save();
         ctx.translate(0, offsetY);
-        const area = drawCheekRubFrame(ctx, workstation, character, deskIdle.pose);
+        const area = art.drawCheekRubFrame(ctx, workstation, character, deskIdle.pose);
         ctx.restore();
         return headHitAreaToRegions(area);
       }
-      return headHitAreaToRegions(drawCheekRubFrame(ctx, workstation, character, deskIdle.pose));
+      return headHitAreaToRegions(art.drawCheekRubFrame(ctx, workstation, character, deskIdle.pose));
     }
     if (deskIdle?.kind === 'stretch') {
+      if (!art) return loadingFrame();
       const { artwork, chairMs } = deskIdle.pose;
       const chair = stretchChairMotion(chairMs);
       const area = artwork
-        ? drawStretchFrame(ctx, workstation, character, artwork, chair)
+        ? art.drawStretchFrame(ctx, workstation, character, artwork, chair)
         : drawBearScene(ctx, leftPaw, rightPaw, workstation, character, frame.facing, frame.headRub, frame.sweat, chair);
       return headHitAreaToRegions(area);
     }

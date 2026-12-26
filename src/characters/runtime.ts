@@ -15,7 +15,7 @@ export function hitTestRegion(
 ): boolean {
   ctx.save();
   ctx.setTransform(region.transform);
-  const hit = ctx.isPointInPath(region.path, canvasPoint.x, canvasPoint.y);
+  const hit = ctx.isPointInPath(region.path, canvasPoint.x, canvasPoint.y, region.fillRule);
   ctx.restore();
   return hit;
 }

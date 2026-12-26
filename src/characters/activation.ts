@@ -22,7 +22,7 @@ export interface ActivationAdapter {
    * Builds and trial-draws a candidate PackRuntime for external packs.
    * For same-pack member switches, may return null to indicate reuse of current runtime.
    */
-  prepareRuntime(selection: CharacterRef): Promise<PackRuntime | null>;
+  prepareRuntime(selection: CharacterRef, signal: AbortSignal): Promise<PackRuntime | null>;
   /**
    * Persists the validated target in Rust and returns the committed snapshot version.
    */
@@ -32,9 +32,9 @@ export interface ActivationAdapter {
    * and resets transient gestures/effects/timers.
    */
   applyCommitted(selection: CharacterRef, preparedRuntime: PackRuntime | null, version: number): void;
-  /**
-   * Optional recovery fetch when broadcast delivery is suspected lost.
-   */
+  /** Release the matching backend reservation after a failed activation. */
+  activationFailed?(requestSeq: number, error: string): void;
+  /** Optional recovery fetch when broadcast delivery is suspected lost. */
   fetchSnapshot?(): Promise<ActivationSelectionSnapshot>;
 }
 
@@ -60,6 +60,7 @@ export class ActivationCoordinator {
   private latestRemoteSeq = 0;
   private pending: { selection: CharacterRef; options: ActivationOptions } | null = null;
   private inFlight = 0;
+  private preparing?: AbortController;
   private exiting = false;
 
   constructor(
@@ -79,6 +80,7 @@ export class ActivationCoordinator {
 
   beginExit(): void {
     this.exiting = true;
+    this.preparing?.abort();
     this.pending = null;
     this.latestRequestSeq++;
   }
@@ -108,6 +110,7 @@ export class ActivationCoordinator {
     }
 
     const seq = ++this.latestRequestSeq;
+    this.preparing?.abort();
 
     if (this.adapter.isHidden()) {
       this.pending = { selection, options };
@@ -117,16 +120,24 @@ export class ActivationCoordinator {
     this.pending = null;
     this.inFlight = seq;
     try {
-      return await this.prepareAndApply(selection, options, seq);
+      const outcome = await this.prepareAndApply(selection, options, seq);
+      if (outcome.status === 'failed' && seq === this.latestRequestSeq && options.requestSeq !== undefined) {
+        this.adapter.activationFailed?.(options.requestSeq, outcome.error);
+      }
+      return outcome;
     } finally {
-      if (this.inFlight === seq) this.inFlight = 0;
+      if (this.inFlight === seq) {
+        this.inFlight = 0;
+        this.preparing = undefined;
+      }
     }
   }
 
   private async prepareAndApply(selection: CharacterRef, options: ActivationOptions, seq: number): Promise<ActivationOutcome> {
     let prepared: PackRuntime | null = null;
     try {
-      prepared = await this.adapter.prepareRuntime(selection);
+      this.preparing = new AbortController();
+      prepared = await this.adapter.prepareRuntime(selection, this.preparing.signal);
     } catch (error) {
       return {
         status: 'failed',

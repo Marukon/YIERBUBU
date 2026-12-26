@@ -85,7 +85,7 @@ const macosInputLabels: Record<MacosInputStatus, { action?: string; detail: stri
   paused: { action: '恢复', detail: '全局键鼠同步已暂停。' },
   needsPermission: {
     action: '请求授权',
-    detail: '请在系统设置的「隐私与安全性 → 输入监控」中允许 YIERBUBU。若系统提示，请重新打开应用。',
+    detail: '请在系统设置的「隐私与安全性 → 输入监控」中允许 YIERBUBU（应用更新后若失效，请移除或重新勾选后再打开应用）。',
   },
   unavailable: { action: '重试', detail: '暂时无法开启键鼠同步，请重试或重新打开应用。' },
   unsupported: { detail: '全局键鼠同步需要 macOS 10.15 或更高版本。' },
@@ -103,6 +103,8 @@ let savedRestReminder = defaultRestReminder;
 let restReminderRevision = 0;
 let installedPacks: PackSummary[] = [];
 let activeSelection: CharacterRef = legacyCharacterToRef('一二');
+let targetSelection: CharacterRef | null = null;
+let targetEventSeq = 0;
 let activeSelectionVersion = 0;
 let packBusy = false;
 let savedAccessories: Record<string, SavedAccessoryState> = {};
@@ -161,12 +163,17 @@ function formatCapabilities(members: readonly [MemberSummary, MemberSummary]): s
   return tags.join(' · ');
 }
 
+function displayedSelection(): CharacterRef {
+  return targetSelection ?? activeSelection;
+}
+
 function syncBuiltinRadios(): void {
-  const legacy = refToLegacyCharacter(activeSelection);
+  const displayed = displayedSelection();
+  const legacy = refToLegacyCharacter(displayed);
   for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"][name="character"]')) {
     input.checked = legacy !== undefined && input.value === legacy;
   }
-  switchBuiltinAction.hidden = activeSelection.packId === BUILTIN_PACK_ID;
+  switchBuiltinAction.hidden = displayed.packId === BUILTIN_PACK_ID;
 }
 
 function activeMemberAccessories(): readonly AccessorySummary[] {
@@ -324,6 +331,7 @@ function renderCharacterPacks(): void {
     characterPackList.append(empty);
     return;
   }
+  const displayed = displayedSelection();
   for (const pack of installedPacks) {
     const isPackActive = activeSelection.packId === pack.id;
     const li = document.createElement('li');
@@ -347,7 +355,7 @@ function renderCharacterPacks(): void {
     membersRow.className = 'pack-card-members';
     for (const member of pack.members) {
       const ref: CharacterRef = { packId: pack.id, memberId: member.id };
-      const selected = sameCharacterRef(activeSelection, ref);
+      const selected = sameCharacterRef(displayed, ref);
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pack-member-btn';
@@ -395,19 +403,29 @@ async function refreshInstalledPacks(): Promise<void> {
 
 async function activateCharacterSelection(selection: CharacterRef): Promise<void> {
   if (!tauri || packBusy) return;
+  const prevTarget = targetSelection;
+  const eventSeqBefore = targetEventSeq;
   packBusy = true;
+  targetSelection = sameCharacterRef(selection, activeSelection) ? null : selection;
   importPackAction.disabled = true;
   renderCharacterPacks();
   try {
     const res = await tauri.core.invoke<CharacterActivationResponse>('request_character_selection', {
       selection,
     });
+    if (targetEventSeq === eventSeqBefore) {
+      const nextTarget = res.selection ?? selection;
+      targetSelection = sameCharacterRef(nextTarget, activeSelection) ? null : nextTarget;
+    }
     if (res.status === 'deferred') {
       showPackStatus('桌宠当前已隐藏，显示桌宠后生效。', 'info');
     } else {
       showPackStatus('正在切换角色…', 'info');
     }
   } catch (error) {
+    if (targetEventSeq === eventSeqBefore) {
+      targetSelection = prevTarget;
+    }
     showPackStatus(formatPackError(error, '切换角色失败。'), 'error');
   } finally {
     packBusy = false;
@@ -598,6 +616,7 @@ async function loadSettings(): Promise<void> {
       appVersion,
       preferences,
       characterSelection,
+      pendingCharacterSelection,
       selectionVersion,
       selectionFallbackReason,
       autostart,
@@ -610,6 +629,7 @@ async function loadSettings(): Promise<void> {
     appVersionLabel.textContent = `当前版本 ${formatVersion(appVersion)}`;
     currentGameMode = gameModeEnabled === true;
     activeSelection = characterSelection ?? legacyCharacterToRef(preferences.character);
+    targetSelection = pendingCharacterSelection ?? null;
     activeSelectionVersion = selectionVersion ?? 0;
     displayPreferences(preferences, overFullscreen);
     syncBuiltinRadios();
@@ -802,6 +822,12 @@ switchBuiltinAction.addEventListener('click', () => {
   void activateCharacterSelection(legacyCharacterToRef('一二'));
 });
 
+// A selected radio can be clicked again while a handoff is in progress.
+form.addEventListener('click', event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.name !== 'character') return;
+  void activateCharacterSelection(legacyCharacterToRef(input.value === '布布' ? '布布' : '一二'));
+});
 form.addEventListener('submit', (event) => event.preventDefault());
 form.addEventListener('change', (event) => {
   if (event.target === restReminderEnabled || event.target === restReminderMinutes || event.target === restReminderCondition) {
@@ -825,7 +851,10 @@ form.addEventListener('change', (event) => {
   const change = preferenceFor(event.target);
   if (!change) return;
   if (change.kind === 'character') {
-    void activateCharacterSelection(legacyCharacterToRef(change.value));
+    const target = legacyCharacterToRef(change.value);
+    if (!sameCharacterRef(displayedSelection(), target)) {
+      void activateCharacterSelection(target);
+    }
     return;
   }
   saving = saving.then(async () => {
@@ -845,10 +874,18 @@ void tauri?.window.getCurrentWindow().listen<PetPreferences>('pet-preferences', 
   renderAppearanceAccessories();
 }).catch(console.error);
 
+void tauri?.window.getCurrentWindow().listen<CharacterRef | null>('pet-selection-target-changed', ({ payload }) => {
+  targetEventSeq += 1;
+  targetSelection = payload && !sameCharacterRef(payload, activeSelection) ? payload : null;
+  renderCharacterPacks();
+}).catch(console.error);
+
 void tauri?.window.getCurrentWindow().listen<CharacterSelectionSnapshot>('pet-character-selection', ({ payload }) => {
   if (payload.version < activeSelectionVersion) return;
+  targetEventSeq += 1;
   activeSelectionVersion = payload.version;
   activeSelection = payload.selection;
+  targetSelection = null;
   showPackStatus('');
   renderCharacterPacks();
 }).catch(console.error);

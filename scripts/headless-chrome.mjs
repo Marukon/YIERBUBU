@@ -103,7 +103,8 @@ function waitForDevTools(proc, profile) {
         const match = fs.readFileSync(portFile, 'utf8').match(/^(\d+)\r?\n/);
         if (match) ready(match[1]);
       } catch (error) {
-        if (error.code !== 'ENOENT') fail(error.message);
+        // Windows can briefly lock the file while Chrome writes its port.
+        if (error.code !== 'ENOENT' && error.code !== 'EBUSY') fail(error.message);
       }
     }, 100);
     const timeout = setTimeout(() => fail('no DevTools port after 30s'), 30_000);

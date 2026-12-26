@@ -281,6 +281,12 @@ function checkJsonDepth(value: unknown, maxDepth: number, depth = 0): boolean {
   return true;
 }
 
+function codePointLength(text: string): number {
+  let count = 0;
+  for (const _ of text) count += 1;
+  return count;
+}
+
 function validateNonEmptyString(
   issues: ValidationIssue[],
   value: unknown,
@@ -291,7 +297,7 @@ function validateNonEmptyString(
     issues.push({ code: 'ERR_INVALID_TYPE', field, message: 'Expected non-empty string' });
     return null;
   }
-  if (value.length > maxLen) {
+  if (codePointLength(value) > maxLen) {
     issues.push({ code: 'ERR_LIMIT_EXCEEDED', field, message: `String exceeds ${maxLen} characters` });
     return null;
   }
@@ -981,7 +987,7 @@ function validateVectorModel(raw: unknown, fieldPrefix = 'model'): ValidationRes
           continue;
         }
         seenAccIds.add(id);
-        const label = typeof item.label === 'string' && item.label.trim().length > 0 && item.label.length <= PACK_LIMITS.maxStringLength
+        const label = typeof item.label === 'string' && item.label.trim().length > 0 && codePointLength(item.label) <= PACK_LIMITS.maxStringLength
           ? item.label.trim() : null;
         if (!label) {
           issues.push({ code: 'ERR_INVALID_TYPE', field: `${itemField}.label`, message: 'Accessory label must be a non-empty string' });
@@ -1040,7 +1046,7 @@ function validateVectorModel(raw: unknown, fieldPrefix = 'model'): ValidationRes
                 continue;
               }
               variantIds.add(vid);
-              const vLabel = typeof rv.label === 'string' && rv.label.trim().length > 0 && rv.label.length <= PACK_LIMITS.maxStringLength
+              const vLabel = typeof rv.label === 'string' && rv.label.trim().length > 0 && codePointLength(rv.label) <= PACK_LIMITS.maxStringLength
                 ? rv.label.trim() : null;
               if (!vLabel) {
                 issues.push({ code: 'ERR_INVALID_TYPE', field: `${vf}.label`, message: 'Accessory variant label must be non-empty' });

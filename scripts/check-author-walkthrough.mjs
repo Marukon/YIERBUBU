@@ -250,6 +250,24 @@ async function main() {
     const neg2 = runCli(['validate', badDir2], false);
     assert(neg2.output.includes('ERR_INVALID_PATH_COMMAND'), `Expected ERR_INVALID_PATH_COMMAND, got:\n${neg2.output}`);
 
+    const limits = path.join(workDir, 'limits');
+    fs.cpSync(authorDir, limits, { recursive: true });
+    const license = path.join(limits, 'LICENSE.txt');
+    fs.writeFileSync(license, Buffer.alloc(65536, 65));
+    runCli(['validate', limits], true);
+    fs.appendFileSync(license, 'A');
+    assert(runCli(['validate', limits], false).output.includes('ERR_LIMIT_EXCEEDED'), 'Oversize license accepted');
+    fs.writeFileSync(license, Buffer.from([0xff]));
+    assert(runCli(['validate', limits], false).output.includes('ERR_INVALID_TYPE'), 'Non-UTF8 license accepted');
+    fs.unlinkSync(license);
+    const modelFile = path.join(limits, 'characters', 'a.json');
+    const huge = structuredClone(modelA);
+    huge.layers[0].shapes[0].commands = [['M', 0, 0], ...Array(20000).fill(['L', 1, 1])];
+    fs.writeFileSync(modelFile, JSON.stringify(huge));
+    assert(runCli(['validate', limits], false).output.includes('ERR_LIMIT_EXCEEDED'), 'Oversize command list accepted');
+    for (let i = 0; i < 16; i++) fs.writeFileSync(path.join(limits, 'characters', 'extra' + i + '.json'), '{}');
+    assert(runCli(['validate', limits], false).output.includes('too many files'), 'Entry count ignored');
+
     // 7. Render the author-customized pack in HeadlessChrome
     const render = await verifyRenderInChrome(resolvedBrowser, manifest, {
       'characters/a.json': modelA,

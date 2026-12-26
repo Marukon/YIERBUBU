@@ -385,7 +385,7 @@ impl PetInput {
     }
 
     pub fn stop(&self) {
-        let worker = self.worker.lock().unwrap().take();
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(worker) = worker {
             if unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
                 || worker.is_finished()

@@ -3,6 +3,7 @@
 use tauri::Manager;
 
 mod ai;
+mod atomic_file;
 mod character_packs;
 mod desktop;
 #[cfg(target_os = "linux")]
@@ -93,6 +94,7 @@ fn main() {
             desktop::set_pet_preference,
             desktop::request_character_selection,
             desktop::set_character_selection,
+            desktop::cancel_character_activation,
             desktop::confirm_pet_exit,
             desktop::pick_character_pack_file,
             desktop::list_character_packs,
@@ -130,13 +132,13 @@ fn main() {
                     tauri::WindowEvent::Focused(true) => {
                         desktop::note_pet_menu_focus(window.app_handle());
                     }
-                    tauri::WindowEvent::Focused(false) => {
-                        if desktop::should_destroy_pet_menu_on_blur(window.app_handle()) {
-                            let app = window.app_handle().clone();
-                            tauri::async_runtime::spawn_blocking(move || {
-                                desktop::destroy_pet_menu(&app);
-                            });
-                        }
+                    tauri::WindowEvent::Focused(false)
+                        if desktop::should_destroy_pet_menu_on_blur(window.app_handle()) =>
+                    {
+                        let app = window.app_handle().clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            desktop::destroy_pet_menu(&app);
+                        });
                     }
                     _ => {}
                 }

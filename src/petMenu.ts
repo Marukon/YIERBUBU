@@ -574,8 +574,11 @@ document.addEventListener('contextmenu', event => {
 });
 
 const currentWindow = tauri?.window.getCurrentWindow();
-void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
-  if (!usingCustomInteract) applyCharacter(payload.character);
+void currentWindow?.listen('pet-selection-target-changed', () => {
+  void refresh().catch(console.error);
+}).catch(console.error);
+void currentWindow?.listen<PetPreferences>('pet-preferences', () => {
+  if (!usingCustomInteract) void refresh().catch(console.error);
 }).catch(console.error);
 void currentWindow?.listen<CharacterSelectionSnapshot>('pet-character-selection', () => {
   void refresh().catch(console.error);

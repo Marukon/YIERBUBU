@@ -1,6 +1,7 @@
 use super::*;
 use sessions::Kind;
 use std::{
+    io::Write,
     process::{Command, Stdio},
     sync::mpsc,
 };

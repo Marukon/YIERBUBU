@@ -2,7 +2,10 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard,
+    },
 };
 
 use serde::{Deserialize, Serialize};
@@ -11,8 +14,10 @@ use serde_json::Value;
 use super::{
     archive::read_ybpack_file,
     validator::{is_builtin_pack_id, is_valid_model_path, is_valid_pack_id, validate_vector_pack},
-    CharacterSelection, PackError, PackSummary, ValidatedPackPayload,
+    PackError, PackSummary, ValidatedPackPayload,
 };
+#[cfg(test)]
+use super::CharacterSelection;
 
 const INDEX_FILE: &str = "index.json";
 const PACKS_SUBDIR: &str = "packs";
@@ -50,42 +55,24 @@ fn next_temp_suffix() -> String {
     format!("{TMP_PREFIX}{}-{seq}", std::process::id())
 }
 
-fn write_file_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let temp = target.with_file_name(format!("{}{}", next_temp_suffix(), file_name));
-    fs::write(&temp, bytes)?;
-    if let Err(err) = fs::rename(&temp, target) {
-        // On Windows, fs::rename fails if target exists; remove & retry atomically within same dir.
-        #[cfg(windows)]
-        {
-            if target.exists() {
-                let _ = fs::remove_file(target);
-                if fs::rename(&temp, target).is_ok() {
-                    return Ok(());
-                }
-            }
-        }
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    Ok(())
-}
 
 pub struct CharacterPackStore {
     root: PathBuf,
+    lock: Mutex<()>,
 }
 
 impl CharacterPackStore {
     pub fn new(root: PathBuf) -> Self {
-        let store = Self { root };
+        let store = Self {
+            root,
+            lock: Mutex::new(()),
+        };
         store.cleanup_stale_temps();
         store
+    }
+
+    fn guard(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn index_path(&self) -> PathBuf {
@@ -97,6 +84,7 @@ impl CharacterPackStore {
     }
 
     pub fn cleanup_stale_temps(&self) {
+        let _guard = self.guard();
         for dir in [self.root.as_path(), self.packs_dir().as_path()] {
             let Ok(entries) = fs::read_dir(dir) else {
                 continue;
@@ -149,7 +137,7 @@ impl CharacterPackStore {
                 format!("Failed to serialize pack index: {err}"),
             )
         })?;
-        write_file_atomic(&self.index_path(), &bytes).map_err(|err| {
+        crate::atomic_file::write(&self.index_path(), &bytes).map_err(|err| {
             PackError::single(
                 "ERR_STORE_IO",
                 "index.json",
@@ -160,6 +148,7 @@ impl CharacterPackStore {
 
     /// Returns lightweight summaries from index.json only (never loads full model JSONs).
     pub fn list_summaries(&self) -> Result<Vec<PackSummary>, PackError> {
+        let _guard = self.guard();
         let index = self.read_index()?;
         Ok(index.packs.into_values().map(|e| e.summary).collect())
     }
@@ -172,6 +161,7 @@ impl CharacterPackStore {
     }
 
     pub fn install_validated(&self, payload: ValidatedPackPayload) -> Result<PackSummary, PackError> {
+        let _guard = self.guard();
         let pack_id = payload.summary.id.clone();
         if is_builtin_pack_id(&pack_id) {
             return Err(PackError::single(
@@ -209,7 +199,7 @@ impl CharacterPackStore {
             ));
         }
 
-        let staging_dir = packs_dir.join(format!("{}{}", next_temp_suffix(), &dir_name));
+        let staging_dir = packs_dir.join(format!("{}{}", next_temp_suffix(), dir_name));
         let write_result = (|| -> Result<(), PackError> {
             fs::create_dir_all(staging_dir.join("characters")).map_err(|err| {
                 PackError::single("ERR_STORE_IO", "staging", format!("Stage mkdir failed: {err}"))
@@ -268,6 +258,7 @@ impl CharacterPackStore {
 
     /// Loads and re-validates an installed pack strictly by pack_id from app-managed storage.
     pub fn load_pack_data(&self, pack_id: &str) -> Result<ValidatedPackPayload, PackError> {
+        let _guard = self.guard();
         if !is_valid_pack_id(pack_id) {
             return Err(PackError::single(
                 "ERR_INVALID_PACK_ID",
@@ -345,11 +336,23 @@ impl CharacterPackStore {
     }
 
     /// Removes an installed pack copy after confirming it is not builtin and not currently active.
+    #[cfg(test)]
     pub fn uninstall_pack(
         &self,
         pack_id: &str,
         active_selection: &CharacterSelection,
     ) -> Result<(), PackError> {
+        self.uninstall_pack_checked(pack_id, &[active_selection.pack_id.as_str()])
+    }
+
+    /// Removes an installed pack copy after confirming it is not builtin and not referenced
+    /// by any active, pending, or in-flight activation selection.
+    pub fn uninstall_pack_checked(
+        &self,
+        pack_id: &str,
+        in_use_pack_ids: &[&str],
+    ) -> Result<(), PackError> {
+        let _guard = self.guard();
         if !is_valid_pack_id(pack_id) {
             return Err(PackError::single(
                 "ERR_INVALID_PACK_ID",
@@ -364,7 +367,7 @@ impl CharacterPackStore {
                 "内置角色包不支持卸载",
             ));
         }
-        if active_selection.pack_id == pack_id {
+        if in_use_pack_ids.contains(&pack_id) {
             return Err(PackError::single(
                 "ERR_PACK_IN_USE",
                 "packId",
@@ -444,6 +447,33 @@ mod tests {
             ("characters/b.json", &b, None),
         ]);
         fs::write(dest, bytes).unwrap();
+    }
+
+    #[test]
+    fn concurrent_installs_do_not_lose_an_index_update() {
+        let root = make_temp_dir("parallel");
+        let store = CharacterPackStore::new(root.join("packs"));
+        let source = root.join("input.ybpack");
+        write_fixture_ybpack("sprouts-full", &source);
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for i in 0..6 {
+                let mut payload = read_ybpack_file(&source).unwrap();
+                let id = format!("parallel.pack{i}");
+                payload.summary.id = id.clone();
+                payload.manifest["id"] = Value::String(id);
+                let store = &store;
+                workers.push(scope.spawn(move || store.install_validated(payload)));
+            }
+            for worker in workers {
+                worker.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(store.list_summaries().unwrap().len(), 6);
+        for i in 0..6 {
+            store.load_pack_data(&format!("parallel.pack{i}")).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

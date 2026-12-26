@@ -507,11 +507,11 @@ pub struct MusicMonitor(Mutex<Option<oneshot::Sender<()>>>);
 
 impl MusicMonitor {
     pub fn stop(&self) {
-        Self::stop_current(&mut self.0.lock().unwrap());
+        Self::stop_current(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
     pub fn set_enabled(&self, app: AppHandle, enabled: bool, generation: u32) -> Result<(), String> {
-        let mut current = self.0.lock().unwrap();
+        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
         Self::stop_current(&mut current);
         if !enabled {
             return Ok(());

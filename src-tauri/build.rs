@@ -1,4 +1,9 @@
 fn main() {
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    let config: serde_json::Value = serde_json::from_str(include_str!("tauri.conf.json"))
+        .expect("invalid tauri.conf.json");
+    let identifier = config["identifier"].as_str().expect("missing bundle identifier");
+    println!("cargo:rustc-env=WINDOWS_APP_IDENTIFIER={identifier}");
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.icns");
     println!("cargo:rerun-if-changed=icons/icon.png");

@@ -1286,7 +1286,7 @@ fn validate_model(
                         }
                     };
                     let label = match a_obj.get("label").and_then(Value::as_str) {
-                        Some(s) if !s.trim().is_empty() && s.len() <= MAX_STRING_LENGTH => {
+                        Some(s) if !s.trim().is_empty() && s.chars().count() <= MAX_STRING_LENGTH => {
                             Some(s.trim().to_string())
                         }
                         _ => {
@@ -1400,7 +1400,7 @@ fn validate_model(
                                         }
                                     };
                                     let v_label = match v_obj.get("label").and_then(Value::as_str) {
-                                        Some(s) if !s.trim().is_empty() && s.len() <= MAX_STRING_LENGTH => {
+                                        Some(s) if !s.trim().is_empty() && s.chars().count() <= MAX_STRING_LENGTH => {
                                             s.trim().to_string()
                                         }
                                         _ => {
@@ -2839,5 +2839,48 @@ mod tests {
         let err = validate_vector_pack(manifest, bad_models, None).unwrap_err();
         assert!(err.issues.iter().any(|i| i.field.contains("layerId")));
         assert!(err.issues.iter().any(|i| i.code == "ERR_INVALID_COLOR"));
+    }
+
+    #[test]
+    fn enforces_unicode_codepoint_string_limits_for_cjk_and_emoji_labels() {
+        let dir = fixtures_dir().join("sprouts-full");
+        let mut manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        let mut model_a: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("characters/a.json")).unwrap())
+                .unwrap();
+        let model_b: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("characters/b.json")).unwrap())
+                .unwrap();
+
+        // 65 astral emoji (65 code points, 130 UTF-16 units) and 60 CJK chars (180 UTF-8 bytes) are within 120 code points.
+        manifest["name"] = Value::String("🌱".repeat(65));
+        model_a["accessories"] = serde_json::json!([{
+            "id": "garland",
+            "label": "花环配饰".repeat(15),
+            "z": "overlay",
+            "variants": [{
+                "id": "spring",
+                "label": "春日限定配色".repeat(10),
+                "swatch": "#ff88aa"
+            }],
+            "shapes": [{
+                "commands": [["M", 100, 40], ["L", 140, 40], ["L", 120, 56], ["Z"]],
+                "fill": "#ff88aa"
+            }]
+        }]);
+        let mut models = BTreeMap::new();
+        models.insert("characters/a.json".into(), model_a);
+        models.insert("characters/b.json".into(), model_b);
+        validate_vector_pack(manifest.clone(), models.clone(), None).expect("valid Unicode labels");
+
+        // 121 astral emoji exceeds MAX_STRING_LENGTH (120 code points).
+        manifest["name"] = Value::String("🌱".repeat(121));
+        let err = validate_vector_pack(manifest, models, None).unwrap_err();
+        assert!(err
+            .issues
+            .iter()
+            .any(|i| i.code == "ERR_LIMIT_EXCEEDED" && i.field == "manifest.name"));
     }
 }

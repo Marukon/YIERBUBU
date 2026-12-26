@@ -1,32 +1,41 @@
 use std::path::PathBuf;
+use tauri::WebviewWindow;
 
-/// Opens a native OS file dialog restricted to `.ybpack` character pack files.
+/// Opens a native OS file dialog restricted to `.ybpack` character pack files,
+/// parented to the invoking Settings window when supported.
 /// Returns `Ok(None)` cleanly when the user cancels without any side effects.
-pub fn pick_ybpack_file() -> Result<Option<PathBuf>, String> {
+pub async fn pick_ybpack_file(window: WebviewWindow) -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
-        pick_windows()
+        let owner_raw = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+        tauri::async_runtime::spawn_blocking(move || pick_windows(owner_raw))
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(target_os = "macos")]
     {
-        pick_macos()
+        let _ = window;
+        tauri::async_runtime::spawn_blocking(pick_macos)
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(target_os = "linux")]
     {
-        pick_linux()
+        pick_linux(&window).await
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
+        let _ = window;
         Err("当前平台暂不支持本地文件选择器".to_string())
     }
 }
 
 #[cfg(windows)]
-fn pick_windows() -> Result<Option<PathBuf>, String> {
+fn pick_windows(owner_raw: isize) -> Result<Option<PathBuf>, String> {
     use windows::{
         core::{PCWSTR, PWSTR},
         Win32::{
-            Foundation::ERROR_CANCELLED,
+            Foundation::{ERROR_CANCELLED, HWND},
             System::Com::{
                 CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
@@ -68,7 +77,8 @@ fn pick_windows() -> Result<Option<PathBuf>, String> {
             let _ = dialog.SetFileTypes(&specs);
             let _ = dialog.SetFileTypeIndex(1);
 
-            match dialog.Show(None) {
+            let owner = (owner_raw != 0).then_some(HWND(owner_raw as *mut _));
+            match dialog.Show(owner) {
                 Ok(()) => {}
                 Err(err) if err.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
                 Err(err) => return Err(format!("打开文件选择对话框失败: {err}")),
@@ -82,9 +92,9 @@ fn pick_windows() -> Result<Option<PathBuf>, String> {
                 .map_err(|e| format!("解析文件路径失败: {e}"))?;
             let path_str = raw_path
                 .to_string()
-                .map_err(|e| format!("文件路径编码无效: {e}"))?;
+                .map_err(|e| format!("文件路径编码无效: {e}"));
             CoTaskMemFree(Some(raw_path.0 as *const _));
-            Ok(Some(PathBuf::from(path_str)))
+            Ok(Some(PathBuf::from(path_str?)))
         })();
 
         if should_uninit {
@@ -120,7 +130,49 @@ fn pick_macos() -> Result<Option<PathBuf>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn pick_linux() -> Result<Option<PathBuf>, String> {
+async fn pick_linux(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
+    use gtk::prelude::{FileChooserExt, NativeDialogExt};
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let target = window.clone();
+    if window
+        .run_on_main_thread(move || {
+            let parent = target.gtk_window().ok();
+            let dialog = gtk::FileChooserNative::new(
+                Some("选择角色包 (.ybpack)"),
+                parent.as_ref(),
+                gtk::FileChooserAction::Open,
+                Some("导入"),
+                Some("取消"),
+            );
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("YIERBUBU 角色包 (*.ybpack)"));
+            filter.add_pattern("*.ybpack");
+            dialog.add_filter(filter);
+
+            let response = dialog.run();
+            let picked = if response == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            dialog.destroy();
+            let _ = tx.send(picked);
+        })
+        .is_ok()
+    {
+        if let Ok(picked) = rx.await {
+            return Ok(picked);
+        }
+    }
+
+    tauri::async_runtime::spawn_blocking(pick_linux_cli_fallback)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "linux")]
+fn pick_linux_cli_fallback() -> Result<Option<PathBuf>, String> {
     use std::process::Command;
 
     if let Ok(output) = Command::new("zenity")
@@ -144,8 +196,9 @@ fn pick_linux() -> Result<Option<PathBuf>, String> {
         }
     }
 
+    let start_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     if let Ok(output) = Command::new("kdialog")
-        .args(["--getopenfilename", ".", "*.ybpack|YIERBUBU 角色包"])
+        .args(["--getopenfilename", &start_dir, "*.ybpack|YIERBUBU 角色包"])
         .output()
     {
         if output.status.success() {
@@ -161,5 +214,5 @@ fn pick_linux() -> Result<Option<PathBuf>, String> {
         }
     }
 
-    Err("未找到系统文件选择器（zenity 或 kdialog）".to_string())
+    Err("未找到系统文件选择器（GTK FileChooser / zenity / kdialog）".to_string())
 }

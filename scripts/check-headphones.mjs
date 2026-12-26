@@ -8,6 +8,7 @@ const built = await esbuild.build({
   stdin: {
     contents: `
       export * from './src/headphoneState.ts';
+      export { SceneAccessories } from './src/sceneAccessories.ts';
       export { MusicMotion, musicPose } from './src/musicMotion.ts';
       export * from './src/accessories.ts';
       export { validateVectorPack } from './src/characters/vector/schema.ts';
@@ -33,6 +34,7 @@ const {
   resolveBeihaiBearColor,
   headphonePreference,
   HeadphoneController,
+  SceneAccessories,
   MusicMotion,
   musicPose,
   actionRequiresHeadphonesOff,
@@ -43,6 +45,23 @@ const {
   builtinAccessoriesFor,
   validateVectorPack,
 } = await import(modUrl);
+
+// Reuse per-member lookups during handoff, invalidate on the next preference event.
+{
+  const scene = new SceneAccessories();
+  const accessories = { 'pack:a:hat': { enabled: true }, 'pack:b:hat': { enabled: false } };
+  scene.initialize({ accessories }, 0, false);
+  const first = scene.forMember('pack', 'a');
+  assert.equal(first.hat.enabled, true);
+  assert.equal(scene.forMember('pack', 'a'), first);
+  assert.equal(scene.forMember('pack', 'b').hat.enabled, false);
+  assert.equal(scene.forMember('other', 'a'), null);
+  assert.equal(scene.update({ accessories: {} }, true, false, false), 'redraw');
+  assert.equal(scene.forMember('pack', 'a'), null);
+  assert.equal(scene.update({ headphones: true }, false, true, false), 'none');
+  assert.equal(scene.headphones.phase, 'off');
+  assert.equal(scene.headphones.onBlockerFinished(100, false), true);
+}
 
 // 1. Action classification: wear-compatible vs must-take-off
 for (const keep of ['phone', 'tea', 'boba', 'cola', 'noodle', 'drumstick', 'cookie', 'whistle', 'nosePick']) {

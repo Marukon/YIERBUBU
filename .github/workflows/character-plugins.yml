@@ -60,19 +60,7 @@ jobs:
       - name: Run character plugin & Stage G automated verification
         run: |
           set -euo pipefail
-          node scripts/check-cadence.mjs
-          node scripts/check-character-catalog.mjs
-          node scripts/check-character-actions.mjs
-          node scripts/check-character-pack-format.mjs
-          node scripts/check-character-behavior.mjs
-          node scripts/check-vector-pack-runtime.mjs
-          node scripts/check-activation-transactions.mjs
-          node scripts/check-headphones.mjs
-          node scripts/check-desktop-ui.mjs
-          node scripts/check-pack-stress-and-recovery.mjs
-          node scripts/check-author-walkthrough.mjs
-          node scripts/check-stage-g-extensions.mjs
-          npm run ybpack:validate -- examples/character-packs/sprouts-starter
+          npm test
 
       - name: Verify clean production build (zero WebP)
         run: |
@@ -121,22 +109,10 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run Node checks and production build
+      - name: Run Node checks, Headless UI checks and production build
         shell: pwsh
         run: |
-          node scripts/check-cadence.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/check-character-catalog.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/check-character-actions.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/check-character-pack-format.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/check-character-behavior.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/check-activation-transactions.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run ybpack:validate -- examples/character-packs/sprouts-starter
+          npm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -173,13 +149,7 @@ jobs:
       - name: Run Node checks and production build
         run: |
           set -euo pipefail
-          node scripts/check-cadence.mjs
-          node scripts/check-character-catalog.mjs
-          node scripts/check-character-actions.mjs
-          node scripts/check-character-pack-format.mjs
-          node scripts/check-character-behavior.mjs
-          node scripts/check-activation-transactions.mjs
-          npm run ybpack:validate -- examples/character-packs/sprouts-starter
+          npm test
           npm run build
 
       - name: Check all WKWebView frames

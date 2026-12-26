@@ -50,6 +50,15 @@ for (const dirName of positivePacks) {
     const rejected = validateVectorPack(invalid, models);
     assert(!rejected.ok && rejected.issues.some(issue => issue.code === 'ERR_INVALID_TYPE'
       && issue.field === 'manifest.members[0].actions[0].interruptible'));
+
+    // Verify Unicode code-point string limit parity with Rust validator (65 emoji <= 120 ok, 121 emoji > 120 rejected)
+    const emojiOk = structuredClone(manifest);
+    emojiOk.name = '🌱'.repeat(65);
+    assert.equal(validateVectorPack(emojiOk, models).ok, true, '65 astral emoji code points must pass 120-char limit');
+    const emojiTooLong = structuredClone(manifest);
+    emojiTooLong.name = '🌱'.repeat(121);
+    const emojiRej = validateVectorPack(emojiTooLong, models);
+    assert(!emojiRej.ok && emojiRej.issues.some(issue => issue.code === 'ERR_LIMIT_EXCEEDED' && issue.field === 'manifest.name'));
   }
 }
 

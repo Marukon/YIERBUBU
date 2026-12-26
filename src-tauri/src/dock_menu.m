@@ -214,3 +214,19 @@ void set_pet_overlay(NSWindow *window, bool enabled, bool isSettings) {
     }
     window.collectionBehavior = behavior;
 }
+
+bool pet_cursor_in_window(NSWindow *window, double *out_x, double *out_y) {
+    if (!window || !out_x || !out_y) return false;
+    NSRect frame = [window contentRectForFrameRect:window.frame];
+    if (frame.size.width <= 0.0 || frame.size.height <= 0.0) return false;
+    NSPoint mouse = NSEvent.mouseLocation;
+    double x = (mouse.x - frame.origin.x) / frame.size.width;
+    // AppKit screen coordinates use bottom-left origin; normalize to top-left [0, 1).
+    double y = (frame.origin.y + frame.size.height - mouse.y) / frame.size.height;
+    if (x >= 0.0 && x < 1.0 && y >= 0.0 && y < 1.0) {
+        *out_x = x;
+        *out_y = y;
+        return true;
+    }
+    return false;
+}

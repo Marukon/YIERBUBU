@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "check:versions": "node scripts/check-versions.mjs",
+    "test:unit": "node scripts/check-versions.mjs && node scripts/check-release-manifests.mjs && node scripts/check-cadence.mjs && node scripts/check-character-catalog.mjs && node scripts/check-character-actions.mjs && node scripts/check-character-pack-format.mjs && node scripts/check-character-behavior.mjs && node scripts/check-activation-transactions.mjs && node scripts/ybpack.mjs validate examples/character-packs/sprouts-starter",
+    "test": "npm run test:unit && node scripts/check-vector-pack-runtime.mjs && node scripts/check-headphones.mjs && node scripts/check-desktop-ui.mjs && node scripts/check-pack-stress-and-recovery.mjs && node scripts/check-author-walkthrough.mjs && node scripts/check-stage-g-extensions.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "ybpack:validate": "node scripts/ybpack.mjs validate",
@@ -16,5 +19,8 @@
     "esbuild": "0.25.12",
     "typescript": "5.9.3",
     "vite": "6.4.6"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5"
   }
 }

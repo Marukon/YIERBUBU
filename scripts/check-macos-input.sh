@@ -17,11 +17,62 @@ cat > "$work/check.m" <<'OBJC'
 @end
 
 @interface PetWindowStub : NSObject
+@property NSRect frame;
+@property BOOL ignoresMouseEvents;
 @property NSWindowOcclusionState occlusionState;
 @property NSWindowCollectionBehavior collectionBehavior;
 @end
 @implementation PetWindowStub
+/** 模拟 AppKit 的窗口坐标转换。 */
+- (NSPoint)convertPointToScreen:(NSPoint)p {
+    return NSMakePoint(self.frame.origin.x + p.x, self.frame.origin.y + p.y);
+}
+/** 记录拖动结果。 */
+- (void)setFrameOrigin:(NSPoint)p { self.frame = NSMakeRect(p.x, p.y, 300, 200); }
 @end
+
+/** 构造局部事件，不向系统发送鼠标输入。 */
+@interface PetEventStub : NSObject
+@property NSEventType type;
+@property NSPoint locationInWindow;
+@property NSWindow *window;
+@property NSEventModifierFlags modifierFlags;
+@end
+@implementation PetEventStub
+@end
+
+/** 保存回调坐标供断言。 */
+static NSPoint anchor;
+/** 捕获原生菜单请求。 */
+void pet_context_menu(double x, double y) { anchor = NSMakePoint(x, y); }
+
+/** 验证坐标翻转、画布确认和松键后的迟到请求。 */
+static void checkPointer(PetWindowStub *pet) {
+    pet.frame = NSMakeRect(100, 100, 300, 200);
+    PetEventStub *input = [PetEventStub new];
+    input.window = (NSWindow *)pet;
+    input.locationInWindow = NSMakePoint(20, 30);
+    NSEvent *event = (NSEvent *)input;
+    input.type = NSEventTypeRightMouseDown;
+    pet.ignoresMouseEvents = YES;
+    assert(handlePetInput(input.window, event) == event);
+    pet.ignoresMouseEvents = NO;
+    assert(!handlePetInput(input.window, event));
+    assert(NSEqualPoints(anchor, NSMakePoint(20, 170)));
+    input.type = NSEventTypeLeftMouseDown;
+    handlePetInput(input.window, event);
+    input.type = NSEventTypeLeftMouseDragged;
+    input.locationInWindow = NSMakePoint(80, 20);
+    handlePetInput(input.window, event);
+    assert(pet.frame.origin.x == 100);
+    begin_pet_drag();
+    handlePetInput(input.window, event);
+    assert(NSEqualPoints(pet.frame.origin, NSMakePoint(160, 90)));
+    input.type = NSEventTypeLeftMouseUp;
+    handlePetInput(input.window, event);
+    begin_pet_drag();
+    assert(!petDragging);
+}
 
 static unsigned exposures;
 static bool exposed;
@@ -71,6 +122,7 @@ int main(void) {
     @autoreleasepool {
         install_pet_dock_menu();
         PetWindowStub *pet = [PetWindowStub new];
+        checkPointer(pet);
         // The pet and popup follow every Space. Only settings moves on demand.
         pet.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces;
         set_pet_overlay((NSWindow *)pet, true, false);
@@ -83,7 +135,8 @@ int main(void) {
         assert(settings.collectionBehavior & NSWindowCollectionBehaviorMoveToActiveSpace);
         assert(!(settings.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces));
         set_pet_overlay((NSWindow *)settings, false, true);
-        assert(settings.collectionBehavior == NSWindowCollectionBehaviorParticipatesInCycle);
+        assert(settings.collectionBehavior ==
+            (NSWindowCollectionBehaviorParticipatesInCycle | NSWindowCollectionBehaviorMoveToActiveSpace));
 
         observe_pet_exposure((NSWindow *)pet);
         NSNotificationCenter *app = NSNotificationCenter.defaultCenter;

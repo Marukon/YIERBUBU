@@ -178,6 +178,18 @@ h1 {
   touch-action: none;
 }
 
+.desktop-pet .scene-stage.padded {
+  height: calc(100% / var(--scene-ratio));
+  top: calc(100% - 100% / var(--scene-ratio));
+  overflow: visible;
+}
+
+.desktop-pet .padded #bear-scene {
+  position: absolute;
+  bottom: 0;
+  height: calc(100% * var(--scene-ratio));
+}
+
 /* The focused canvas fills the transparent window. */
 .desktop-pet #bear-scene:focus-visible {
   outline: none;

@@ -273,10 +273,16 @@ function drawDrumstickProp(
   ctx.restore();
 }
 
-function drawDrumstickMouth(
+export interface ChewMouthPose {
+  mouthLatch: number;
+  biteOpen: number;
+  chewStep: number;
+}
+
+export function drawDrumstickMouth(
   ctx: CanvasRenderingContext2D,
   character: Character,
-  pose: DrumstickPose,
+  pose: ChewMouthPose,
 ): void {
   if (pose.mouthLatch < 0.45) return;
 
@@ -370,7 +376,12 @@ function drawDrumstickMouth(
   ctx.restore();
 }
 
-function drawDrumstickCrumbs(ctx: CanvasRenderingContext2D, pose: DrumstickPose): void {
+export interface ChewCrumbsPose {
+  crumbAlpha: number;
+  chewStep: number;
+}
+
+export function drawDrumstickCrumbs(ctx: CanvasRenderingContext2D, pose: ChewCrumbsPose): void {
   if (pose.crumbAlpha <= 0.01) return;
   const dots = crumbFrames[pose.chewStep % crumbFrames.length];
   ctx.save();

@@ -36,6 +36,8 @@ const ranges = (['scale', 'opacity'] as const).map((kind) => ({
 }));
 const deviceDirection = document.querySelector<HTMLSelectElement>('#device-direction')!;
 const keyboardLayout = document.querySelector<HTMLSelectElement>('#keyboard-layout')!;
+const powerSaving = document.querySelector<HTMLDivElement>('#power-saving')!;
+const powerSavingInput = powerSaving.querySelector<HTMLInputElement>('input')!;
 const autostartInput = document.querySelector<HTMLInputElement>('#autostart')!;
 const autostartGameModeRow = document.querySelector<HTMLDivElement>('#autostart-game-mode-row')!;
 const autostartGameModeInput = document.querySelector<HTMLInputElement>('#autostart-game-mode')!;
@@ -70,7 +72,7 @@ const macosInputLabels: Record<MacosInputStatus, { action?: string; detail: stri
   paused: { action: '恢复', detail: '全局键鼠同步已暂停。' },
   needsPermission: {
     action: '请求授权',
-    detail: '请在系统设置的「隐私与安全性 → 输入监控」中允许 YIERBUBU。若系统提示，请重新打开应用。',
+    detail: '请在系统设置的「隐私与安全性 → 输入监控」中允许 YIERBUBU（应用更新后若失效，请移除或重新勾选后再打开应用）。',
   },
   unavailable: { action: '重试', detail: '暂时无法开启键鼠同步，请重试或重新打开应用。' },
   unsupported: { detail: '全局键鼠同步需要 macOS 10.15 或更高版本。' },
@@ -390,8 +392,15 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
     ? preferences.keyboardLayout : defaultKeyboardLayout;
   updateModeSelect.value = isUpdateMode(preferences.updateMode) ? preferences.updateMode : 'manual';
   macosOverFullscreen.hidden = overFullscreen === undefined;
+  powerSaving.hidden = preferences.powerSaving === undefined;
   for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')) {
-    if (input === autostartInput || input === autostartGameModeInput || input === restReminderEnabled) {
+    if (
+      input === autostartInput
+      || input === autostartGameModeInput
+      || input === restReminderEnabled
+      || input.closest('#ai-settings')
+      || input.closest('#appearance-accessories')
+    ) {
       continue;
     }
     if (input.name === 'overFullscreen') {
@@ -401,6 +410,9 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
     const value = preferences[input.name as keyof PetPreferences];
     input.checked = input.type === 'radio' ? input.value === String(value) : value === true;
   }
+  savedLegacyHeadphones = preferences.headphones === true;
+  savedAccessories = { ...(preferences.accessories ?? {}) };
+  renderAppearanceAccessories();
   savedRestReminder = preferences.restReminder ?? defaultRestReminder;
   displayRestReminder(savedRestReminder);
 }
@@ -450,6 +462,7 @@ async function loadSettings(): Promise<void> {
     }
     await refreshInstalledPacks();
     fields.disabled = false;
+    void loadAiSettings();
   } catch (error) {
     showError('读取设置失败。', error);
   }
@@ -536,9 +549,8 @@ function preferenceFor(input: EventTarget | null): PreferenceChange | undefined 
     case 'character':
       return { kind: 'character', value: input.value === '布布' ? '布布' : '一二' };
     case 'alwaysOnTop':
-      return { kind: 'alwaysOnTop', value: input.checked };
     case 'keyProjection':
-      return { kind: 'keyProjection', value: input.checked };
+    case 'powerSaving':
     case 'overFullscreen':
       return { kind: input.name, value: input.checked };
   }
@@ -627,6 +639,12 @@ switchBuiltinAction.addEventListener('click', () => {
   void activateCharacterSelection(legacyCharacterToRef('一二'));
 });
 
+// A selected radio can be clicked again while a handoff is in progress.
+form.addEventListener('click', event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.name !== 'character') return;
+  void activateCharacterSelection(legacyCharacterToRef(input.value === '布布' ? '布布' : '一二'));
+});
 form.addEventListener('submit', (event) => event.preventDefault());
 form.addEventListener('change', (event) => {
   if (event.target === restReminderEnabled || event.target === restReminderMinutes || event.target === restReminderCondition) {
@@ -655,6 +673,9 @@ form.addEventListener('change', (event) => {
   }
   saving = saving.then(async () => {
     const ok = await savePreference(change);
+    if (!ok && change.kind === 'powerSaving' && powerSavingInput.checked === change.value) {
+      powerSavingInput.checked = !change.value;
+    }
     if (ok && change.kind === 'updateMode' && change.value === 'auto') {
       void runUpdateCheck();
     }

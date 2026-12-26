@@ -555,16 +555,19 @@ function drawKeycap(
 export function createKeycapProjection(
   key: KeyPlacement, theme: KeyboardTheme, devicesFacePet: boolean,
   layout: KeyboardLayout = defaultKeyboardLayout,
+  canvas = document.createElement('canvas'),
 ) {
   const { projection } = layoutFor(layout);
-  const canvas = document.createElement('canvas');
   const depth = key.height + capDepth;
   const margin = 2;
   const width = projection.a * key.width - projection.c * depth + 2 * margin;
   const height = projection.b * key.width + projection.d * depth + 2 * margin;
   const resolution = 4;
-  canvas.width = Math.ceil(width * resolution);
-  canvas.height = Math.ceil(height * resolution);
+  const pixelWidth = Math.ceil(width * resolution);
+  const pixelHeight = Math.ceil(height * resolution);
+  const sameSize = canvas.width === pixelWidth && canvas.height === pixelHeight;
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
   const ctx = canvas.getContext('2d')!;
   const palette = palettes[keyboardThemeKey(theme)];
   ctx.scale(resolution, resolution);
@@ -579,7 +582,7 @@ export function createKeycapProjection(
   ctx.textBaseline = 'middle';
   drawKeycap(ctx, key, position, palette, 0, devicesFacePet);
   const center = projection.transformPoint({ x: x + key.width / 2, y: y + key.height / 2 + 1 });
-  return { canvas, center, width, light: palette.primary };
+  return { canvas, center, width, light: resolved.projectionBeamFromKeycap ? palette.primary : undefined };
 }
 
 // The skew is always down and to the left. Round outwards in device pixels
@@ -724,6 +727,7 @@ interface KeyboardLayer {
   devicesFacePet: boolean;
   scaleX: number;
   scaleY: number;
+  offsetY: number;
 }
 
 let keyboardLayer: KeyboardLayer | undefined;
@@ -857,7 +861,7 @@ export function beginKeyboard(
   let behind = false;
   for (const patch of layer.dirty) {
     const right = (patch.right + layer.originX) / layer.scaleX;
-    const top = (patch.top + layer.originY - 2) / layer.scaleY;
+    const top = (patch.top + layer.originY - layer.offsetY - 2) / layer.scaleY;
     if (top < backgroundBottom(right)) {
       behind = true;
       break;
@@ -986,11 +990,14 @@ function getKeyboardLayer(
   const transform = ctx.getTransform();
   const { width, height } = ctx.canvas;
   if (transform.a <= 0 || transform.d <= 0 || transform.b || transform.c ||
-      transform.e || transform.f || !width || !height) return;
+      transform.e || transform.f < 0 || !width || !height) return;
+  // Only the permanent top padding keeps the stage bottom anchored. A moving
+  // scene (e.g. the rest reminder) needs its original vector drawing path.
+  if (transform.f && Math.abs(transform.f + transform.d * scene.height - height) > .01) return;
   let cached = keyboardLayer;
   if (!cached || cached.theme !== theme || cached.layout !== layout ||
       cached.devicesFacePet !== devicesFacePet || cached.scaleX !== transform.a || cached.scaleY !== transform.d ||
-      cached.width !== width || cached.height !== height) {
+      cached.offsetY !== transform.f || cached.width !== width || cached.height !== height) {
     releaseKeyboardLayer();
     // Crop in device pixels to retain the exact subpixel placement of text and strokes.
     const { projection, deckWidth, deckHeight } = layoutFor(layout);

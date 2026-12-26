@@ -51,6 +51,7 @@
               <input type="range" id="pet-opacity" name="opacity" min="10" max="100" step="1" value="100" aria-valuetext="100%">
               <div class="range-limits" aria-hidden="true"><span>10%</span><span>100%</span></div>
             </div>
+            <div id="appearance-accessories" hidden></div>
           </section>
           <section aria-labelledby="window-title">
             <h2 id="window-title">窗口</h2>
@@ -75,6 +76,10 @@
           <section aria-labelledby="interaction-title">
             <h2 id="interaction-title">交互</h2>
             <label class="switch-row">按键投影<input type="checkbox" name="keyProjection"></label>
+            <div id="power-saving" hidden>
+              <label class="switch-row">省电模式<input type="checkbox" name="powerSaving" aria-describedby="power-saving-hint"></label>
+              <p id="power-saving-hint">降低交互、听歌和待机动画的帧率，保持原有清晰度。</p>
+            </div>
             <label class="switch-row">
               键鼠方向
               <select id="device-direction">
@@ -99,6 +104,31 @@
               <p id="macos-input-status" role="status"></p>
             </div>
             <p id="linux-input-status" role="status" hidden></p>
+            <fieldset id="ai-settings" hidden>
+              <legend>AI 编程联动</legend>
+              <p>需先按仓库的 docs/ai-hooks.md 配置本地 Hook。仅提醒，不代为授权。</p>
+              <label class="switch-row">Codex<input type="checkbox" data-ai="codex"></label>
+              <label class="switch-row">Claude Code<input type="checkbox" data-ai="claude"></label>
+              <label class="switch-row">使用当前角色的动作<input type="checkbox" data-ai="reactions"></label>
+              <div id="ai-actions" hidden>
+                <label class="switch-row">只显示动作<input type="checkbox" data-ai="actionsOnly" aria-describedby="ai-actions-note"></label>
+                <p id="ai-actions-note">只显示动作时隐藏气泡、角标和悬停摘要。忙碌或配饰不兼容时会跳过动作，可能错过提醒。</p>
+                <label class="switch-row">开始任务<select data-ai-action="start"></select></label>
+                <label class="switch-row">编辑文件<select data-ai-action="typing"></select></label>
+                <label class="switch-row">执行命令<select data-ai-action="command"></select></label>
+                <label class="switch-row">运行测试<select data-ai-action="testing"></select></label>
+                <label class="switch-row">等待确认<select data-ai-action="attention"></select></label>
+                <label class="switch-row">本轮结束<select data-ai-action="end"></select></label>
+                <label class="switch-row">验收通过<select data-ai-action="passed"></select></label>
+                <label class="switch-row">本轮或验收失败<select data-ai-action="failed"></select></label>
+                <p>「自动」优先使用角色的专属动作，尚未接入时复用已有动作。验收结果需单独接入，普通结束默认不播放。</p>
+              </div>
+              <label class="switch-row">合并多会话提醒<input type="checkbox" data-ai="team"></label>
+              <div class="switch-row">
+                <button type="button">清除所有提醒</button>
+                <span role="status"></span>
+              </div>
+            </fieldset>
           </section>
           <section aria-labelledby="rest-reminder-title">
             <h2 id="rest-reminder-title">休息提醒</h2>

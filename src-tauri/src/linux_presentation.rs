@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Mutex};
 
 use gtk::{
     cairo::{Context, Format, ImageSurface, Operator},
@@ -10,6 +10,25 @@ use tauri::{
     WebviewWindow,
 };
 use webkit2gtk::WebViewExt;
+
+// Cairo owns the buffer until the last surface reference drops. Retain one
+// spare for the next IPC frame instead of cloning a full RGBA frame each time.
+static SPARE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct Pixels(Vec<u8>);
+
+impl AsMut<[u8]> for Pixels {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+impl Drop for Pixels {
+    fn drop(&mut self) {
+        self.0.clear();
+        *SPARE.lock().unwrap_or_else(|e| e.into_inner()) = std::mem::take(&mut self.0);
+    }
+}
 
 struct Frame {
     surface: ImageSurface,
@@ -99,19 +118,20 @@ pub fn present_pet_frame(window: WebviewWindow, request: Request<'_>) -> Result<
             return Err("桌宠帧尺寸或透明度无效".into());
         }
 
-        let mut pixels = pixels.to_vec();
-        for rgba in pixels.chunks_exact_mut(4) {
+        let mut output = std::mem::take(&mut *SPARE.lock().unwrap_or_else(|e| e.into_inner()));
+        output.reserve(pixels.len());
+        for rgba in pixels.chunks_exact(4) {
             let [r, g, b, a] = [rgba[0], rgba[1], rgba[2], rgba[3]];
             let premultiply = |channel| (u32::from(channel) * u32::from(a) + 127) / 255;
             let argb =
                 u32::from(a) << 24 | premultiply(r) << 16 | premultiply(g) << 8 | premultiply(b);
-            rgba.copy_from_slice(&argb.to_ne_bytes());
+            output.extend_from_slice(&argb.to_ne_bytes());
         }
         Some((
             width as i32,
             height as i32,
             f64::from(*opacity) / 100.,
-            pixels,
+            Pixels(output),
         ))
     };
 

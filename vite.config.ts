@@ -4,6 +4,12 @@ export default defineConfig({
   build: {
     outDir: 'dist/frontend',
     rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (id.replace(/\\/g, '/').endsWith('/src/switchPoses.ts')) return 'handoff';
+        },
+      },
       input: ['index.html', 'settings.html', 'pet-menu.html', 'update.html'],
     },
   },

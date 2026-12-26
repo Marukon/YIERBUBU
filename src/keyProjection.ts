@@ -3,27 +3,48 @@ import { resolveDeviceTheme, type DeviceThemeInput } from './characters/deviceTh
 import { createKeycapProjection, type KeyboardLayout, type KeyPlacement } from './keyboard';
 
 const maxProjections = 6;
+// One spare while other projections are still moving. Never keep a backing
+// bitmap after the last animation, an explicit clear or a window hide.
+type ProjectionOwner = HTMLElement | CanvasKeyProjection[];
+const spare = new WeakMap<ProjectionOwner, HTMLCanvasElement>();
 
-function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+function releaseCanvas(canvas: HTMLCanvasElement | undefined): void {
   if (!canvas) return;
   canvas.width = 0;
   canvas.height = 0;
 }
 
-function removeProjectionNode(node: Element | null): void {
-  if (!node) return;
-  releaseCanvas(node.querySelector('canvas'));
+function takeSpare(owner: ProjectionOwner): HTMLCanvasElement | undefined {
+  const canvas = spare.get(owner);
+  spare.delete(owner);
+  return canvas;
+}
+
+function retire(owner: ProjectionOwner, canvas: HTMLCanvasElement, remaining: number): void {
+  if (!remaining) releaseCanvas(takeSpare(owner));
+  if (remaining && !spare.has(owner)) spare.set(owner, canvas);
+  else releaseCanvas(canvas);
+}
+
+function detach(node: Element): HTMLCanvasElement {
+  const canvas = node.querySelector('canvas')!;
+  canvas.onanimationend = null;
   node.remove();
+  canvas.remove();
+  return canvas;
 }
 
 export function clearDomKeyProjections(layer: HTMLElement): void {
+  releaseCanvas(takeSpare(layer));
   for (const canvas of layer.querySelectorAll('canvas')) {
+    canvas.onanimationend = null;
     releaseCanvas(canvas);
   }
   layer.replaceChildren();
 }
 
 export function clearCanvasKeyProjections(projections: CanvasKeyProjection[]): void {
+  releaseCanvas(takeSpare(projections));
   for (const projection of projections) {
     releaseCanvas(projection.cap.canvas);
   }
@@ -49,17 +70,17 @@ export function showKeyProjection(
   const beam = document.createElement('span');
   beam.className = 'key-projection-beam';
   canvas.className = 'projected-keycap';
-  canvas.addEventListener('animationend', () => removeProjectionNode(origin), { once: true });
+  canvas.onanimationend = () => {
+    detach(origin);
+    retire(layer, canvas, layer.childElementCount);
+  };
   origin.append(beam, canvas);
-  if (layer.childElementCount >= maxProjections) removeProjectionNode(layer.firstElementChild);
   layer.append(origin);
 }
 
 export interface CanvasKeyProjection {
   key: KeyPlacement;
   cap: ReturnType<typeof createKeycapProjection>;
-  beam: string;
-  shadow: string;
   startedAt: number;
 }
 
@@ -114,21 +135,23 @@ export function drawCanvasKeyProjections(
 ): void {
   const duration = 890;
   while (projections.length && now >= projections[0].startedAt + duration) {
-    releaseCanvas(projections.shift()?.cap.canvas);
+    const canvas = projections.shift()!.cap.canvas;
+    retire(projections, canvas, projections.length);
   }
 
   // All light cones sit below the floating keycaps, as in the CSS version.
-  for (const { key, cap, beam, shadow, startedAt } of projections) {
+  for (const { key, cap, startedAt } of projections) {
+    const beam = cap.light?.released ?? '#fff';
     const age = Math.max(0, now - startedAt);
     const progress = age / duration;
     const opening = Math.min(progress / 0.54, 1);
-    const width = scene.width * (0.078 + key.width * 0.00065) * interpolate(0.32, 1, opening);
-    const height = scene.width * 0.11 * interpolate(0.05, 1, opening);
+    const width = scene.width * (0.078 + key.width * 0.00065) * mix(0.32, 1, opening);
+    const height = scene.width * 0.11 * mix(0.05, 1, opening);
 
     ctx.save();
     ctx.translate(cap.center.x, cap.center.y);
     ctx.globalAlpha = fade(progress, 0.2, 0.95);
-    ctx.shadowColor = shadow;
+    ctx.shadowColor = cap.light?.pressed ?? '#adbac8';
     ctx.shadowBlur = 5;
     lightCone(ctx, width, height, width * 0.12, beam);
     lightCone(ctx, width * 0.46, height, width * 0.06, '#fff');
@@ -142,16 +165,16 @@ export function drawCanvasKeyProjections(
     ctx.restore();
   }
 
-  for (const { key, cap, shadow, startedAt } of projections) {
+  for (const { key, cap, startedAt } of projections) {
     const progress = Math.max(0, (now - startedAt) / duration);
-    const movement = 1 - (1 - progress) ** 3;
-    const scale = interpolate(1, key.code === 'Space' ? 1.35 : 1.8, movement);
+    const movement = easeOutCubic(progress);
+    const scale = mix(1, key.code === 'Space' ? 1.35 : 1.8, movement);
     const width = cap.width * scale;
     const height = width * cap.canvas.height / cap.canvas.width;
     const lift = scene.width * 0.1 * movement;
     ctx.save();
     ctx.globalAlpha = fade(progress, 0.17, 0.87);
-    ctx.shadowColor = shadow;
+    ctx.shadowColor = cap.light?.pressed ?? '#adbac8';
     ctx.shadowBlur = 2;
     ctx.drawImage(cap.canvas, cap.center.x - width / 2, cap.center.y - lift - height / 2, width, height);
     ctx.restore();

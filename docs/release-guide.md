@@ -61,7 +61,7 @@ npx tauri signer generate -w "$HOME/.tauri/yierbubu.key"
 - `TAURI_SIGNING_PRIVATE_KEY`：`yierbubu.key` 的完整文本内容；
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：生成密钥时设置的密码（若为空则无需填写）。
 
-CI 工作流（`.github/workflows/release.yml` 和 `.github/workflows/linux.yml`）检测到 `TAURI_SIGNING_PRIVATE_KEY` 非空时，会自动追加 `--config src-tauri/tauri.updater.conf.json`，同时输出三端安装包、macOS `.app.tar.gz` 及对应的 `.sig` 文件。
+发版工作流（`.github/workflows/release.yml`）检测到 `TAURI_SIGNING_PRIVATE_KEY` 非空时，会自动追加 `--config src-tauri/tauri.updater.conf.json`，同时输出三端安装包、macOS `.app.tar.gz` 及对应的 `.sig` 文件。
 
 ---
 
@@ -69,7 +69,7 @@ CI 工作流（`.github/workflows/release.yml` 和 `.github/workflows/linux.yml`
 
 假设本次要发布版本 **`0.2.0`**（Tag 为 **`v0.2.0`**），按以下 5 步顺序执行：
 
-### 步骤 1：同步更新 4 处版本号
+### 步骤 1：同步更新版本号
 
 将以下文件中的版本号全部改为 `0.2.0`：
 
@@ -78,12 +78,14 @@ CI 工作流（`.github/workflows/release.yml` 和 `.github/workflows/linux.yml`
 3. `src-tauri/Cargo.toml` → `version = "0.2.0"`
 4. `src-tauri/Cargo.lock` → 找到 `name = "yierbubu"` 段落，同步更新为 `version = "0.2.0"`（或在有 Cargo 的环境执行一次 `cargo check --manifest-path src-tauri/Cargo.toml` 自动刷新）
 
+运行 `npm install --package-lock-only` 同步锁文件中的两处版本号，再运行 `npm run check:versions -- --tag v0.2.0` 检查一致性。
+
 > **防踩坑**：Ubuntu CI（`.github/workflows/linux.yml`）使用 `cargo test --locked` 与 `--locked` 构建；如果改了 `Cargo.toml` 但忘记同步 `Cargo.lock`，Linux CI 会直接报错失败。
 
 ### 步骤 2：提交并推送版本号变更 + Tag
 
 ```powershell
-git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
 git commit -m "chore: bump version to 0.2.0"
 git push origin main
 
@@ -93,18 +95,15 @@ git push origin v0.2.0
 
 ### 步骤 3：等待三端 CI 完成并下载产物
 
-在 GitHub Actions 中确认以下两条流水线全部成功：
+在 GitHub Actions 确认 `Release Installers` 完成三端构建及 Ubuntu 22.04 / 24.04 安装验证。只有标签构建可以发布，三端共用一个发布任务。启用签名后，任何平台缺少产物或签名都会阻止发布。未配置签名的构建只提供手动安装包。日常 `linux.yml` 不参与发布。
 
-- `Release Installers`（产出 Windows NSIS + `.sig`、macOS Universal `.dmg` + `.app.tar.gz` + `.sig`）
-- `Build Ubuntu 22.04+ Package`（产出 Ubuntu 22.04+ `.deb` + `.sig` 并在 22.04 / 24.04 验证）
-
-从 GitHub Release `v0.2.0`（或 Actions Artifacts）下载三端安装包及 `.sig` 到本机同一个文件夹（如 `./release-v0.2.0`，支持嵌套子目录，脚本会自动递归扫描）：
+如需复核产物或手工补发，从 GitHub Release `v0.2.0`（或 Actions Artifacts）下载三端安装包及 `.sig` 到本机同一个文件夹（如 `./release-v0.2.0`，支持嵌套子目录，脚本会自动递归扫描）：
 
 - `YIERBUBU_0.2.0_x64-setup.exe` + `YIERBUBU_0.2.0_x64-setup.exe.sig`
 - `YIERBUBU_0.2.0_universal.app.tar.gz` + `YIERBUBU_0.2.0_universal.app.tar.gz.sig`（以及 `YIERBUBU_0.2.0_universal.dmg`）
 - `YIERBUBU_0.2.0_amd64.deb` + `YIERBUBU_0.2.0_amd64.deb.sig`
 
-### 步骤 4：一键生成 GitHub 与 GitCode 双源更新清单
+### 步骤 4：复核自动生成的双源更新清单（手动补发时使用）
 
 在仓库根目录执行：
 
@@ -127,7 +126,7 @@ node scripts/generate-updater-manifests.mjs `
 ### 步骤 5：上传清单与安装包
 
 1. **GitHub**：
-   - 打开 GitHub `v0.2.0` Release 页面，将 `./release-v0.2.0/latest.json` 上传到该 Release 附件并保存发布。
+   - 确认 GitHub Release 附件包含自动生成的 `latest.json`。手动补发时再上传本地清单。
 2. **GitCode**：
    - 打开 `https://gitcode.com/RedIce007/YIERBUBU`，创建 Tag / Release `v0.2.0`；
    - 上传安装包附件：`YIERBUBU_0.2.0_x64-setup.exe`、`YIERBUBU_0.2.0_universal.app.tar.gz`、`YIERBUBU_0.2.0_amd64.deb`（建议同时上传 `YIERBUBU_0.2.0_universal.dmg` 供手动下载）。**无需上传 `.sig` 或 `latest.json`**。

@@ -240,6 +240,7 @@ h2 {
   font: inherit;
 }
 
+#power-saving-hint,
 #rest-reminder-rule {
   margin: 0 0 8px;
   color: #725347;
@@ -425,6 +426,29 @@ h2 {
   font-size: 14px;
 }
 
+.accessory-block {
+  border-top: 1px solid #f0e4dd;
+}
+
+.accessory-options {
+  margin-bottom: 8px;
+}
+
+.accessory-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.accessory-swatch {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 1px solid #432c2544;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
 #autostart-status:empty {
   margin: 0;
 }
@@ -474,3 +498,24 @@ h2 {
   margin: 12px 0 0;
   color: #9c322e;
 }
+
+#ai-settings {
+  margin: 10px 0 6px;
+  padding-top: 4px;
+}
+
+#ai-settings legend {
+  color: #725347;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+#ai-settings p,
+#ai-settings [role="status"] {
+  font-size: 13px;
+  color: #775a4e;
+  overflow-wrap: anywhere;
+}
+
+#ai-settings p { margin: 4px 0 8px; }
+#ai-settings button { flex-shrink: 0; }

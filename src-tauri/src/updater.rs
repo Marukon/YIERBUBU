@@ -1,13 +1,19 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
 use serde::Serialize;
-use tauri::{async_runtime, AppHandle, Emitter, Manager, State, Url, WebviewWindowBuilder};
+use tauri::{
+    async_runtime, AppHandle, Emitter, Manager, State, Url, WebviewWindow, WebviewWindowBuilder,
+};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::desktop::{self, Desktop, UpdateMode};
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub const GITCODE_MANIFEST_URL: &str =
     "https://raw.gitcode.com/RedIce007/YIERBUBU/raw/main/updater/latest-gitcode.json";
@@ -70,15 +76,13 @@ pub struct UpdaterManager {
 
 impl UpdaterManager {
     fn prompt_snapshot(&self) -> Option<UpdatePromptState> {
-        self.pending
-            .lock()
-            .unwrap()
+        lock_unpoisoned(&self.pending)
             .as_ref()
             .map(|entry| entry.prompt.clone())
     }
 
     fn is_busy(&self) -> bool {
-        self.pending.lock().unwrap().as_ref().is_some_and(|entry| {
+        lock_unpoisoned(&self.pending).as_ref().is_some_and(|entry| {
             matches!(
                 entry.prompt.phase,
                 UpdatePhase::Downloading | UpdatePhase::Installing
@@ -163,7 +167,7 @@ fn emit_update_state(app: &AppHandle, state: &UpdatePromptState) {
 
 fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
     let manager = app.state::<UpdaterManager>();
-    let _opening = manager.window_lock.lock().unwrap();
+    let _opening = lock_unpoisoned(&manager.window_lock);
     if let Some(window) = app.get_webview_window("update") {
         window.unminimize()?;
         window.show()?;
@@ -188,7 +192,14 @@ fn close_update_window(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
+const ELEVATED_WARNING: &str = "请退出管理员模式后再检查或安装更新。";
+
 pub fn schedule_startup_check(app: &AppHandle) {
+    #[cfg(windows)]
+    if crate::game_mode::is_elevated() {
+        return;
+    }
     let Some(desktop) = app.try_state::<Desktop>() else {
         return;
     };
@@ -232,7 +243,7 @@ pub fn schedule_startup_check(app: &AppHandle) {
             error: None,
         };
         {
-            let mut pending = manager.pending.lock().unwrap();
+            let mut pending = lock_unpoisoned(&manager.pending);
             *pending = Some(PendingUpdate {
                 update,
                 source,
@@ -246,7 +257,16 @@ pub fn schedule_startup_check(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn check_for_updates(app: AppHandle) -> ManualCheckResult {
+pub async fn check_for_updates(window: WebviewWindow, app: AppHandle) -> ManualCheckResult {
+    #[cfg(windows)]
+    if crate::game_mode::is_elevated() {
+        return ManualCheckResult::Failed { message: ELEVATED_WARNING.into() };
+    }
+    if window.label() != "settings" {
+        return ManualCheckResult::Failed {
+            message: "请从桌宠设置检查更新".into(),
+        };
+    }
     let manager = app.state::<UpdaterManager>();
     let _guard = manager.check_lock.lock().await;
 
@@ -277,7 +297,7 @@ pub async fn check_for_updates(app: AppHandle) -> ManualCheckResult {
                 error: None,
             };
             {
-                let mut pending = manager.pending.lock().unwrap();
+                let mut pending = lock_unpoisoned(&manager.pending);
                 *pending = Some(PendingUpdate {
                     update,
                     source,
@@ -301,31 +321,48 @@ pub async fn check_for_updates(app: AppHandle) -> ManualCheckResult {
 }
 
 #[tauri::command]
-pub fn get_update_state(manager: State<'_, UpdaterManager>) -> Option<UpdatePromptState> {
-    manager.prompt_snapshot()
+pub fn get_update_state(
+    window: WebviewWindow,
+    manager: State<'_, UpdaterManager>,
+) -> Result<Option<UpdatePromptState>, String> {
+    if window.label() != "update" {
+        return Err("窗口无权读取更新状态".into());
+    }
+    Ok(manager.prompt_snapshot())
 }
 
 #[tauri::command]
-pub fn dismiss_update(app: AppHandle, manager: State<'_, UpdaterManager>) -> Result<(), String> {
+pub fn dismiss_update(
+    window: WebviewWindow,
+    app: AppHandle,
+    manager: State<'_, UpdaterManager>,
+) -> Result<(), String> {
+    if window.label() != "update" {
+        return Err("请从更新窗口操作".into());
+    }
     if manager.is_busy() {
         return Err("正在安装更新，请稍候".into());
     }
-    *manager.pending.lock().unwrap() = None;
+    *lock_unpoisoned(&manager.pending) = None;
     close_update_window(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn ignore_current_update_version(
+    window: WebviewWindow,
     app: AppHandle,
     desktop: State<'_, Desktop>,
     manager: State<'_, UpdaterManager>,
 ) -> Result<(), String> {
+    if window.label() != "update" {
+        return Err("请从更新窗口操作".into());
+    }
     if manager.is_busy() {
         return Err("正在安装更新，请稍候".into());
     }
     let version = {
-        let pending = manager.pending.lock().unwrap();
+        let pending = lock_unpoisoned(&manager.pending);
         let Some(entry) = pending.as_ref() else {
             close_update_window(&app);
             return Ok(());
@@ -336,7 +373,7 @@ pub fn ignore_current_update_version(
         normalize_version(&entry.prompt.version).to_string()
     };
     desktop.set_ignored_update_version(Some(version))?;
-    *manager.pending.lock().unwrap() = None;
+    *lock_unpoisoned(&manager.pending) = None;
     close_update_window(&app);
     Ok(())
 }
@@ -352,12 +389,12 @@ async fn download_update_bytes(app: &AppHandle, update: &Update) -> Result<Vec<u
         .download(
             move |chunk_len, content_length| {
                 let total_downloaded = {
-                    let mut guard = downloaded_for_chunk.lock().unwrap();
+                    let mut guard = lock_unpoisoned(&downloaded_for_chunk);
                     *guard = guard.saturating_add(chunk_len as u64);
                     *guard
                 };
                 let should_emit = {
-                    let mut last = last_emit_for_chunk.lock().unwrap();
+                    let mut last = lock_unpoisoned(&last_emit_for_chunk);
                     let finished = content_length.is_some_and(|total| total_downloaded >= total);
                     if finished || last.elapsed() >= PROGRESS_EMIT_INTERVAL {
                         *last = Instant::now();
@@ -369,7 +406,7 @@ async fn download_update_bytes(app: &AppHandle, update: &Update) -> Result<Vec<u
                 if should_emit {
                     let manager = app_handle.state::<UpdaterManager>();
                     let snapshot = {
-                        let mut pending = manager.pending.lock().unwrap();
+                        let mut pending = lock_unpoisoned(&manager.pending);
                         if let Some(entry) = pending.as_mut() {
                             entry.prompt.phase = UpdatePhase::Downloading;
                             entry.prompt.downloaded = total_downloaded;
@@ -400,7 +437,7 @@ fn update_prompt_phase(
 ) {
     let manager = app.state::<UpdaterManager>();
     let snapshot = {
-        let mut pending = manager.pending.lock().unwrap();
+        let mut pending = lock_unpoisoned(&manager.pending);
         if let Some(entry) = pending.as_mut() {
             entry.prompt.phase = phase;
             if let Some(value) = downloaded {
@@ -447,7 +484,7 @@ async fn download_with_fallback(
             update = github_update;
             {
                 let manager = app.state::<UpdaterManager>();
-                let mut pending = manager.pending.lock().unwrap();
+                let mut pending = lock_unpoisoned(&manager.pending);
                 if let Some(entry) = pending.as_mut() {
                     entry.update = update.clone();
                     entry.source = UpdateSource::GitHub;
@@ -461,10 +498,17 @@ async fn download_with_fallback(
 }
 
 #[tauri::command]
-pub async fn install_pending_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_pending_update(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::game_mode::is_elevated() {
+        return Err(ELEVATED_WARNING.into());
+    }
+    if window.label() != "update" {
+        return Err("请从更新窗口安装更新".into());
+    }
     let (update, source, target_version) = {
         let manager = app.state::<UpdaterManager>();
-        let mut pending = manager.pending.lock().unwrap();
+        let mut pending = lock_unpoisoned(&manager.pending);
         let Some(entry) = pending.as_mut() else {
             return Err("没有可安装的更新".into());
         };
@@ -532,7 +576,7 @@ pub fn is_busy(app: &AppHandle) -> bool {
 pub fn on_update_window_destroyed(app: &AppHandle) {
     if let Some(manager) = app.try_state::<UpdaterManager>() {
         if !manager.is_busy() {
-            *manager.pending.lock().unwrap() = None;
+            *lock_unpoisoned(&manager.pending) = None;
         }
     }
 }

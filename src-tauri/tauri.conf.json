@@ -10,7 +10,7 @@
     "frontendDist": "../dist/frontend"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [{
       "label": "main",
       "create": false,
@@ -67,9 +67,14 @@
       "minimizable": false
     }],
     "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       "capabilities": [{
-        "identifier": "desktop-pet",
-        "windows": ["main", "pet-menu", "settings", "update"],
+        "identifier": "desktop-pet-main",
+        "windows": ["main"],
+        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      }, {
+        "identifier": "desktop-pet-dialogs",
+        "windows": ["pet-menu", "settings", "update"],
         "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
       }]
     }

@@ -1,5 +1,23 @@
 // 场景、待机动作与出场动画共用的插值、缓动和绘图小工具。
 
+export const scene = { width: 600, height: 500 } as const;
+
+// 只在姿态切换时解析对应的 SVG 路径。相邻重绘复用同一姿态，旧姿态可立即回收。
+export function poseSequence<T extends object>(frames: readonly (() => T)[]) {
+  let lastIndex = -1;
+  let last: T | undefined;
+  return {
+    length: frames.length,
+    get(index: number): T {
+      if (index !== lastIndex || !last) {
+        last = frames[index]();
+        lastIndex = index;
+      }
+      return last;
+    },
+  };
+}
+
 export const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value));
 export const mix = (from: number, to: number, weight: number) => from + (to - from) * weight;
 
@@ -90,8 +108,8 @@ export const keyboardBackY = (x: number): number => 350 + (x - 328) * 0.047;
 
 export function clipAboveKeyboard(ctx: CanvasRenderingContext2D, extraY = 0): void {
   ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(600, 0);
+  ctx.moveTo(0, -160);
+  ctx.lineTo(600, -160);
   ctx.lineTo(600, keyboardBackY(600) + extraY);
   ctx.lineTo(0, keyboardBackY(0) + extraY);
   ctx.closePath();

@@ -130,8 +130,11 @@ pub fn prepare_startup() -> io::Result<()> {
     Ok(())
 }
 
+const WINDOWS_APP_IDENTIFIER: &str = env!("WINDOWS_APP_IDENTIFIER");
+const MAX_STARTUP_LOG_BYTES: u64 = 256 * 1024;
+
 fn local_data_dir() -> Option<PathBuf> {
-    env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("local.yierbubu.app"))
+    env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join(WINDOWS_APP_IDENTIFIER))
 }
 
 pub fn log_startup(stage: &str, detail: impl Display) {
@@ -142,9 +145,22 @@ pub fn log_startup(stage: &str, detail: impl Display) {
             elapsed.as_millis(),
             std::process::id(),
         );
-        let _ = fs::create_dir_all(&dir)
-            .and_then(|_| OpenOptions::new().create(true).append(true).open(dir.join("startup.log")))
-            .and_then(|mut file| file.write_all(line.as_bytes()));
+        if fs::create_dir_all(&dir).is_ok() {
+            let log_path = dir.join("startup.log");
+            if fs::metadata(&log_path)
+                .map(|meta| meta.len() >= MAX_STARTUP_LOG_BYTES)
+                .unwrap_or(false)
+            {
+                let prev_path = dir.join("startup.prev.log");
+                let _ = fs::remove_file(&prev_path);
+                let _ = fs::rename(&log_path, &prev_path);
+            }
+            let _ = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)
+                .and_then(|mut file| file.write_all(line.as_bytes()));
+        }
     }
 }
 

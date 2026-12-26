@@ -1,3 +1,5 @@
+import { poseSequence } from './drawUtils';
+
 // 640 × 560 原画坐标。墨色剪影打底，毛色路径用奇偶填充留出五官和耳心。
 interface ExitPose {
   outline: Path2D;
@@ -20,11 +22,11 @@ interface ExitFrame {
   limbs?: { width: number; folds: Path2D };
 }
 
-const bracedPads = new Path2D('M101 460 Q140 428 152 441 C145 463 156 478 151 500 L99 493 Z');
+const bracedPads = () => new Path2D('M101 460 Q140 428 152 441 C145 463 156 478 151 500 L99 493 Z');
 
 // 四肢折线随转椅远离而变细。#13、#14 背向画面，#20 起只剩右缘剪影。
-export const exitFrames: readonly ExitFrame[] = [
-  { // #3
+export const exitFrames = poseSequence<ExitFrame>([
+  () => ({ // #3
     chairTop: 275,
     chairBottom: 538,
     chair: new Path2D(
@@ -121,8 +123,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C112 392 116 387 119 384 C123 381 133 373 135 369 C146 343 123 308 90 315 Z',
       ),
     },
-  },
-  { // #4
+  }),
+  () => ({ // #4
     chairTop: 392,
     chairBottom: 536,
     chair: new Path2D(
@@ -221,8 +223,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C125 384 136 358 131 343 C129 340 109 316 106 315 C102 314 95 315 91 315 Z',
       ),
     },
-  },
-  { // #5
+  }),
+  () => ({ // #5
     chairTop: 268,
     chairBottom: 534,
     chair: new Path2D(
@@ -321,8 +323,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'Z',
       ),
     },
-  },
-  { // #6
+  }),
+  () => ({ // #6
     chairTop: 264,
     chairBottom: 534,
     chair: new Path2D(
@@ -378,7 +380,7 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'Z',
       ),
       bow: new Path2D('M182 419 Q211 422 237 420 C248 443 223 459 210 441 C197 459 171 442 182 419 Z'),
-      pads: bracedPads,
+      pads: bracedPads(),
     },
     布布: {
       outline: new Path2D(
@@ -422,8 +424,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C113 337 107 330 101 324 C98 321 95 315 90 315 Z',
       ),
     },
-  },
-  { // #7
+  }),
+  () => ({ // #7
     chairTop: 264,
     chairBottom: 535,
     chair: new Path2D(
@@ -478,7 +480,7 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'Z',
       ),
       bow: new Path2D('M184 420 Q211 423 239 421 C250 444 224 460 211 442 C197 460 172 443 184 420 Z'),
-      pads: bracedPads,
+      pads: bracedPads(),
     },
     布布: {
       outline: new Path2D(
@@ -524,8 +526,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C109 383 111 376 111 356 C111 350 113 346 110 340 C107 335 103 332 100 328 C94 321 85 314 75 316 Z',
       ),
     },
-  },
-  { // #8
+  }),
+  () => ({ // #8
     chairTop: 266,
     chairBottom: 531,
     chair: new Path2D(
@@ -628,8 +630,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C126 334 127 332 126 329 C121 309 100 299 81 302 Z',
       ),
     },
-  },
-  { // #9
+  }),
+  () => ({ // #9
     chairTop: 293,
     chairBottom: 536,
     chair: new Path2D(
@@ -747,8 +749,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C278 298 276 286 266 286 Z',
       ),
     },
-  },
-  { // #10
+  }),
+  () => ({ // #10
     chairTop: 273,
     chairBottom: 536,
     chair: new Path2D(
@@ -881,8 +883,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C307 276 305 264 295 265 Z',
       ),
     },
-  },
-  { // #11
+  }),
+  () => ({ // #11
     chairTop: 336,
     chairBottom: 515,
     chair: new Path2D(
@@ -999,8 +1001,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C312.3 517 308 516.9 304.7 517.4 Z',
       ),
     },
-  },
-  { // #12
+  }),
+  () => ({ // #12
     chairTop: 261,
     chairBottom: 483,
     chair: new Path2D(
@@ -1115,8 +1117,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'L325.5 517.5 Z',
       ),
     },
-  },
-  { // #13
+  }),
+  () => ({ // #13
     chairTop: 234,
     chairBottom: 451,
     chair: new Path2D(
@@ -1231,8 +1233,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'M426.6 475.2 C425.1 476.8 431.3 477.9 432.3 477.7 C434.2 475.6 427.5 475.1 426.6 475.2 Z',
       ),
     },
-  },
-  { // #14
+  }),
+  () => ({ // #14
     chairTop: 218,
     chairBottom: 422,
     chair: new Path2D(
@@ -1338,8 +1340,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C410 444.7 406 445.3 403.5 445.4 Z',
       ),
     },
-  },
-  { // #15
+  }),
+  () => ({ // #15
     chairTop: 210,
     chairBottom: 382,
     chair: new Path2D(
@@ -1439,8 +1441,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C513.1 411.6 512.5 406 507.9 403.5 C505.4 402.2 501.5 402.5 498.6 402.5 Z',
       ),
     },
-  },
-  { // #16
+  }),
+  () => ({ // #16
     chairTop: 213,
     chairBottom: 344,
     chair: new Path2D(
@@ -1561,8 +1563,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'M490.5 363.1 C486.2 364.8 486.1 369 491.5 367.8 C496 366.3 496 361.9 490.5 363.1 Z',
       ),
     },
-  },
-  { // #17
+  }),
+  () => ({ // #17
     chairTop: 138,
     chairBottom: 318,
     chair: new Path2D(
@@ -1660,8 +1662,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C524.5 352 531.1 347.2 527 342.6 C524.9 340.2 520.5 341.1 517.6 341.4 Z',
       ),
     },
-  },
-  { // #18
+  }),
+  () => ({ // #18
     chairTop: 245,
     chairBottom: 288,
     chair: new Path2D(
@@ -1759,8 +1761,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'M569.7 307.3 C566.1 309.1 567.4 312.3 571.3 310.8 C575.3 308.7 574.1 305.7 569.7 307.3 Z',
       ),
     },
-  },
-  { // #19
+  }),
+  () => ({ // #19
     chairTop: 216,
     chairBottom: 248,
     chair: new Path2D(
@@ -1885,8 +1887,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C609.7 284.2 614.2 279.9 611.1 276.4 C609.1 274.2 605.3 274.6 602.7 275.3 Z',
       ),
     },
-  },
-  { // #20
+  }),
+  () => ({ // #20
     chairTop: 200,
     chairBottom: 224,
     chair: new Path2D(
@@ -1979,8 +1981,8 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'Z',
       ),
     },
-  },
-  { // #21
+  }),
+  () => ({ // #21
     chairTop: 170,
     chairBottom: 187,
     chair: new Path2D(
@@ -2048,5 +2050,5 @@ export const exitFrames: readonly ExitFrame[] = [
         + 'C635.5 68.8 636 71.2 635.7 73.5 C635.5 75.5 634.6 77.5 634.9 79.5 C635.1 81.4 639 85.5 640 82.5 Z',
       ),
     },
-  },
-];
+  }),
+]);

@@ -1,14 +1,19 @@
 import type { Character } from './bearScene';
+import { isAiAction, type AiAction, type AiDeskPose } from './aiMotion';
+import { BUILTIN_TIMINGS } from './characters/builtin/actions';
 import {
   bell, clamp, clipAboveKeyboard, drawChubbyBearArm, easeInCubic, easeInOutCubic, easeOutBack, easeOutCubic,
   fillRoundRect, mix, oval, plateau, smoothStep,
 } from './drawUtils';
+import { headStackExitPoseAt, headStackPoseAt, type HeadStackPose } from './headStackMotion';
 import { stretchEnterMs, stretchExitPoseAt, stretchPoseAt, type StretchPose } from './stretchMotion';
 import { whistleEnterMs, whistleExitPoseAt, whistlePoseAt, type WhistlePose } from './whistle';
 import { makeupExitPoseAt, makeupPoseAt, type MakeupPose } from './makeupMotion';
 import { nosePickExitPoseAt, nosePickPoseAt, type NosePickPose } from './nosePick';
 import { noodleEnterMs, noodleExitPoseAt, noodlePoseAt, type NoodlePose } from './noodle';
 import { drumstickEnterMs, drumstickExitPoseAt, drumstickPoseAt, type DrumstickPose } from './drumstick';
+import { cookieEnterMs, cookieExitPoseAt, cookiePoseAt, type CookiePose } from './cookie';
+import { colaEnterMs, colaExitPoseAt, colaPoseAt, type ColaPose } from './cola';
 import { cheekRubEnterMs, cheekRubExitPoseAt, cheekRubPoseAt, type CheekRubPose } from './cheekRubMotion';
 
 type DeskIdleKind = DeskIdlePose['kind'];
@@ -17,10 +22,7 @@ export type IdleKind = 'fishing' | DeskIdleKind;
 export const idleDelayMs = 2 * 60_000;
 export const deepSleepIdleMs = 8 * 60_000;
 export const deskIdleFrameMs = 33;
-export const shortIdleMinMs = 25_000;
-export const shortIdleMaxMs = 45_000;
-export const shortIdleTriggerChance = 0.35;
-export const shortIdleCooldownMs = 3 * 60_000;
+export const { shortIdleMinMs, shortIdleMaxMs, shortIdleTriggerChance, shortIdleCooldownMs } = BUILTIN_TIMINGS;
 
 const phoneEnterMs = 1_650;
 const phoneExitMs = 650;
@@ -37,12 +39,14 @@ const sleepExitMs = 950;
 export const teaDurationMs = teaEnterMs + teaCycleMs;
 export const bobaDurationMs = bobaEnterMs + bobaCycleMs * bobaCycles;
 
-export const deskIdleEnterMs: Record<DeskIdleKind, number> = {
+export const deskIdleEnterMs: Record<Exclude<DeskIdleKind, 'headStack' | AiAction>, number> = {
   phone: phoneEnterMs,
   tea: teaEnterMs,
   boba: bobaEnterMs,
+  cola: colaEnterMs,
   noodle: noodleEnterMs,
   drumstick: drumstickEnterMs,
+  cookie: cookieEnterMs,
   cheekRub: cheekRubEnterMs,
   stretch: stretchEnterMs,
   whistle: whistleEnterMs,
@@ -128,13 +132,16 @@ export type BearIdlePose =
   | { kind: 'phone'; pose: PhonePose }
   | { kind: 'tea'; pose: TeaPose }
   | { kind: 'boba'; pose: BobaPose }
+  | { kind: 'cola'; pose: ColaPose }
   | { kind: 'noodle'; pose: NoodlePose }
   | { kind: 'drumstick'; pose: DrumstickPose }
+  | { kind: 'cookie'; pose: CookiePose }
   | { kind: 'whistle'; pose: WhistlePose }
   | { kind: 'nosePick'; pose: NosePickPose }
   | { kind: 'sleep'; pose: SleepPose };
 
-export type DeskIdlePose = BearIdlePose
+export type DeskIdlePose = BearIdlePose | AiDeskPose
+  | { kind: 'headStack'; pose: HeadStackPose }
   | { kind: 'cheekRub'; pose: CheekRubPose }
   | { kind: 'stretch'; pose: StretchPose }
   | { kind: 'makeup'; pose: MakeupPose };
@@ -636,12 +643,16 @@ function bobaExitPoseAt(exitElapsedMs: number, from: BobaPose): BobaPose | null 
 }
 
 export function deskIdlePoseAt(kind: DeskIdleKind, elapsedMs: number, character: Character): DeskIdlePose | null {
+  if (isAiAction(kind)) return { kind, elapsedMs };
   if (kind === 'phone') return { kind: 'phone', pose: phonePoseAt(elapsedMs) };
   if (kind === 'tea') return { kind: 'tea', pose: teaPoseAt(elapsedMs) };
   if (kind === 'boba') return { kind: 'boba', pose: bobaPoseAt(elapsedMs) };
+  if (kind === 'cola') return { kind: 'cola', pose: colaPoseAt(elapsedMs) };
   if (kind === 'noodle') return { kind: 'noodle', pose: noodlePoseAt(elapsedMs) };
   if (kind === 'drumstick') return { kind: 'drumstick', pose: drumstickPoseAt(elapsedMs) };
+  if (kind === 'cookie') return { kind: 'cookie', pose: cookiePoseAt(elapsedMs) };
   if (kind === 'cheekRub') return { kind: 'cheekRub', pose: cheekRubPoseAt(elapsedMs) };
+  if (kind === 'headStack') return { kind, pose: headStackPoseAt(character, elapsedMs) };
   if (kind === 'stretch') return { kind: 'stretch', pose: stretchPoseAt(character, elapsedMs) };
   if (kind === 'whistle') {
     const pose = whistlePoseAt(elapsedMs);
@@ -659,6 +670,8 @@ export function deskIdlePoseAt(kind: DeskIdleKind, elapsedMs: number, character:
 }
 
 export function deskIdleExitPoseAt(from: DeskIdlePose, exitElapsedMs: number): DeskIdlePose | null {
+  // The natural return is part of the one-shot. Real input takes over immediately.
+  if ('elapsedMs' in from) return null;
   if (from.kind === 'phone') {
     const pose = phoneExitPoseAt(exitElapsedMs, from.pose);
     return pose ? { kind: 'phone', pose } : null;
@@ -671,6 +684,10 @@ export function deskIdleExitPoseAt(from: DeskIdlePose, exitElapsedMs: number): D
     const pose = bobaExitPoseAt(exitElapsedMs, from.pose);
     return pose ? { kind: 'boba', pose } : null;
   }
+  if (from.kind === 'cola') {
+    const pose = colaExitPoseAt(exitElapsedMs, from.pose);
+    return pose ? { kind: 'cola', pose } : null;
+  }
   if (from.kind === 'noodle') {
     const pose = noodleExitPoseAt(exitElapsedMs, from.pose);
     return pose ? { kind: 'noodle', pose } : null;
@@ -679,9 +696,17 @@ export function deskIdleExitPoseAt(from: DeskIdlePose, exitElapsedMs: number): D
     const pose = drumstickExitPoseAt(exitElapsedMs, from.pose);
     return pose ? { kind: 'drumstick', pose } : null;
   }
+  if (from.kind === 'cookie') {
+    const pose = cookieExitPoseAt(exitElapsedMs, from.pose);
+    return pose ? { kind: 'cookie', pose } : null;
+  }
   if (from.kind === 'cheekRub') {
     const pose = cheekRubExitPoseAt(exitElapsedMs, from.pose);
     return pose ? { kind: 'cheekRub', pose } : null;
+  }
+  if (from.kind === 'headStack') {
+    const pose = headStackExitPoseAt(from.pose, exitElapsedMs);
+    return pose ? { kind: 'headStack', pose } : null;
   }
   if (from.kind === 'stretch') {
     const pose = stretchExitPoseAt(from.pose, exitElapsedMs);
@@ -1296,6 +1321,7 @@ export function drawBobaCupAndArms(
   pose: BobaPose,
   headTransform: DOMMatrix,
   bearToScene: DOMMatrix,
+  wearingHeadphones = false,
 ): void {
   if (pose.armReach <= 0.005 && pose.cupLift <= 0.005 && pose.textAlpha <= 0.01) return;
   const fur = furColors[character];
@@ -1487,9 +1513,11 @@ export function drawBobaCupAndArms(
     ctx.lineCap = 'round';
 
     const step = pose.textStep;
+    const hpLiftX = wearingHeadphones ? 22 : 0;
+    const hpLiftY = wearingHeadphones ? 8 : 0;
     const items = [
-      { x: 204 + (step ? -2.5 : 1.5), y: 38 + (step ? -2.0 : 1.5), rot: step ? -0.10 : -0.04 },
-      { x: 374 + (step ? 2.5 : -1.5), y: 40 + (step ? -1.5 : 2.0), rot: step ? 0.08 : 0.02 },
+      { x: 204 - hpLiftX + (step ? -2.5 : 1.5), y: 38 - hpLiftY + (step ? -2.0 : 1.5), rot: step ? -0.10 : -0.04 },
+      { x: 374 + hpLiftX + (step ? 2.5 : -1.5), y: 40 - hpLiftY + (step ? -1.5 : 2.0), rot: step ? 0.08 : 0.02 },
     ];
     for (const item of items) {
       ctx.save();

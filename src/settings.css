@@ -499,16 +499,65 @@ h2 {
   color: #9c322e;
 }
 
-#ai-settings {
+#ai-settings-section {
   margin: 10px 0 6px;
-  padding-top: 4px;
+  border-top: 1px solid #f0e4dd;
 }
 
-#ai-settings legend {
-  color: #725347;
-  font-size: 13px;
-  font-weight: 650;
+#ai-settings-open, #ai-settings-close {
+  border: 1px solid #d6bfb3;
+  border-radius: 8px;
+  background: #f5e9e2;
+  color: #70493d;
+  cursor: pointer;
+  font: inherit;
 }
+
+#ai-settings-open { margin-top: 10px; padding: 6px 12px; font-weight: 650; }
+#ai-settings-open span { margin-left: 6px; }
+
+.ai-settings-description {
+  display: block;
+  margin: 4px 0;
+  color: #775a4e;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ai-settings-error {
+  margin: 0;
+  scroll-margin-block: 8px;
+  color: #9c322e;
+  font-size: 13px;
+}
+
+.ai-settings-error:not(:empty) { padding: 6px 0; }
+
+#ai-settings-dialog .ai-settings-error:not(:empty) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fffdfa;
+}
+
+#ai-settings-dialog {
+  box-sizing: border-box;
+  width: min(420px, calc(100% - 32px));
+  max-height: min(80vh, 640px);
+  padding: 16px 20px;
+  border: 1px solid #e3d4cd;
+  border-radius: 12px;
+  background: #fffdfa;
+  color: inherit;
+  box-shadow: 0 8px 28px #432c2533;
+  overflow: auto;
+}
+
+#ai-settings-dialog::backdrop { background: #432c2559; }
+.ai-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ai-dialog-heading h2 { font-size: 17px; }
+#ai-settings-close { padding: 2px 9px; font-size: 20px; line-height: 1.3; }
+#ai-settings { margin-top: 6px; }
 
 #ai-settings p,
 #ai-settings [role="status"] {

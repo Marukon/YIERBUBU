@@ -62,11 +62,8 @@ function drawTransitionBrows(ctx: CanvasRenderingContext2D): void {
   ctx.restore();
 }
 
-// 双人构图中原画上边界在画面内部，补齐转身时被裁掉的耳尖。轮子始终藏在桌后。
-function clipDeskPose(ctx: CanvasRenderingContext2D, frame: number, isBubu: boolean, chairBottom: number): void {
-  ctx.beginPath();
-  ctx.rect(0, -60, 640, chairBottom + 68);
-  ctx.clip();
+// 原画上边界在画面内部时，补齐转身时被裁掉的耳尖。
+function drawEarTips(ctx: CanvasRenderingContext2D, frame: number, isBubu: boolean): void {
   ctx.fillStyle = ink;
   if (frame === 13) {
     ctx.fill(new Path2D('M503 0 Q516 -5 529 0 V3 H503Z'));
@@ -82,12 +79,15 @@ function clipDeskPose(ctx: CanvasRenderingContext2D, frame: number, isBubu: bool
   }
 }
 
+type ExitScene = 'desk' | 'exit' | 'framed';
+
 function drawExitPose(
   ctx: CanvasRenderingContext2D,
   character: Character,
   rawFrame: number,
-  atDesk: boolean,
+  scene: ExitScene,
 ): void {
+  const atDesk = scene === 'desk';
   const isBubu = character === '布布';
   // #22、#23 角色已离开画面，桌面和文字继续播放。
   const index = Math.floor(rawFrame) - startFrame;
@@ -100,7 +100,12 @@ function drawExitPose(
   ctx.save();
   ctx.translate(originX + exitSlideX, originY);
   ctx.scale(poseScale, poseScale);
-  if (atDesk) clipDeskPose(ctx, Math.floor(rawFrame), isBubu, frame.chairBottom);
+  if (atDesk) {
+    ctx.beginPath();
+    ctx.rect(0, -60, 640, frame.chairBottom + 68);
+    ctx.clip();
+  }
+  if (scene !== 'exit') drawEarTips(ctx, Math.floor(rawFrame), isBubu);
   ctx.fillStyle = ink;
   ctx.fill(pose.outline, 'evenodd');
   ctx.fillStyle = colors[character].fur;
@@ -185,10 +190,10 @@ function drawKickedWorkstation(
 // 人物和转椅可在不同工位复用。文字和被蹬动的设备由各自的场景绘制。
 export function drawExitingBear(
   ctx: CanvasRenderingContext2D, { t, rawFrame }: ExitMotion, character: Character, workstation: Workstation,
-  scene: 'desk' | 'exit' = 'exit',
+  scene: ExitScene = 'exit',
 ): void {
   if (t >= prepMs) {
-    drawExitPose(ctx, character, rawFrame, scene === 'desk');
+    drawExitPose(ctx, character, rawFrame, scene);
     return;
   }
   ctx.save();
@@ -206,6 +211,12 @@ export function drawExit(
 ): void {
   const motion = exitMotionAt(elapsedMs);
   drawExitingBear(ctx, motion, character, workstation);
+  drawExitForeground(ctx, motion, character, workstation);
+}
+
+export function drawExitForeground(
+  ctx: CanvasRenderingContext2D, motion: ExitMotion, character: Character, workstation: Workstation,
+): void {
   if (motion.t < prepMs) {
     drawWorkstation(ctx, workstation, character);
     return;

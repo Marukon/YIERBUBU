@@ -10,12 +10,32 @@ const reactions = [
 
 export async function loadAiSettings() {
   if (!tauri) return;
+  const section = document.querySelector<HTMLElement>('#ai-settings-section')!;
+  const open = document.querySelector<HTMLButtonElement>('#ai-settings-open')!;
+  const dialog = document.querySelector<HTMLDialogElement>('#ai-settings-dialog')!;
+  const close = document.querySelector<HTMLButtonElement>('#ai-settings-close')!;
   const panel = document.querySelector<HTMLFieldSetElement>('#ai-settings')!;
   const status = panel.querySelector<HTMLElement>('[role=status]')!;
+  const outsideError = section.querySelector<HTMLElement>(':scope > .ai-settings-error')!;
+  const insideError = dialog.querySelector<HTMLElement>('.ai-settings-error')!;
+  // A request can finish after the dialog closes. Keep both views in sync.
+  function showError(message: string) {
+    outsideError.textContent = insideError.textContent = message;
+  }
+  function revealError() {
+    if (!dialog.open && outsideError.textContent) outsideError.scrollIntoView({ block: 'nearest' });
+  }
   const controls = [...panel.querySelectorAll<HTMLInputElement>('input[data-ai]')];
   const actions = panel.querySelector<HTMLElement>('#ai-actions')!;
   const choices = [...actions.querySelectorAll<HTMLSelectElement>('select[data-ai-action]')];
   const clear = panel.querySelector<HTMLButtonElement>('button')!;
+  open.addEventListener('click', () => { if (!dialog.open) dialog.showModal(); });
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    open.focus();
+    revealError();
+  });
   // Keep in sync with ReactionChoice. A new menu item is not automatically
   // safe to play from a hook, or necessarily accepted by the backend.
   const menuChoices = new Set(['tea', 'boba', 'cola', 'noodle', 'drumstick', 'cookie', 'cheekRub', 'stretch', 'whistle']);
@@ -53,26 +73,29 @@ export async function loadAiSettings() {
     const snapshot = await api.invoke<AiSnapshot>('ai_status');
     if (!snapshot) return;
     display(snapshot.preferences);
-    panel.hidden = false;
+    section.hidden = false;
   } catch (error) {
     if (String(error).includes('ai_status')) return; // Older desktop backend.
-    panel.hidden = false;
+    section.hidden = false;
     panel.disabled = true;
-    status.textContent = '无法读取 AI 联动设置，请检查本机事件通道。';
+    showError('无法读取 AI 联动设置，请检查本机事件通道。');
     return;
   }
 
   async function change(preferences?: AiPreferences) {
     panel.disabled = true;
+    status.textContent = '';
     try {
       const next = preferences
         ? await api.invoke<AiSnapshot>('set_ai_preferences', { preferences })
         : await api.invoke<AiSnapshot>('clear_ai_sessions', { tool: null });
       display(next.preferences);
+      showError('');
       status.textContent = preferences ? '已保存。' : '已清除桌宠提醒，原任务继续运行。';
     } catch {
       display(saved);
-      status.textContent = '未能更新，请重试。';
+      showError(preferences ? '未能保存 AI 联动设置，请重试。' : '未能清除桌宠提醒，请重试。');
+      revealError();
     } finally {
       panel.disabled = false;
     }

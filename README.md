@@ -15,7 +15,7 @@
   </p>
 
   <p>
-    <a href="#demos"><strong>🎬 实机动态演示</strong></a> &nbsp;·&nbsp;
+    <a href="#demos"><strong>🎬 动态演示</strong></a> &nbsp;·&nbsp;
     <a href="#features"><strong>✨ 核心特性与彩蛋</strong></a> &nbsp;·&nbsp;
     <a href="#interactions"><strong>🎮 交互与待机机制</strong></a> &nbsp;·&nbsp;
     <a href="#settings"><strong>⚙️ 设置与系统托盘</strong></a> &nbsp;·&nbsp;
@@ -28,23 +28,25 @@
 
 <a id="demos"></a>
 
-## 🎬 实机动态演示
+## 🎬 动态演示
+
+以下动画由项目内置 Canvas 渲染器逐帧生成，使用模拟输入展示动作。演示中的部分等待时间经过压缩，便于直接观看。
 
 <table>
   <tr>
     <td align="center" width="50%" valign="top">
-      <img src="docs/demos/hero-yier-typing.webp" alt="一二实时敲键、粉光透视按键投影、连击爆汗、鼠标三键、揉头与捏脸互动演示" width="100%" />
+      <img src="docs/demos/hero-yier-typing.webp" alt="一二敲键冒汗、粉光按键投影、揉头与捏脸动画" width="100%" />
       <br />
       <strong>🐼 一二 · 实时敲键 × 爆汗 × 揉头 &amp; 捏脸</strong>
       <br />
-      <sub>全局键鼠与三键实时同步 · 连续速打 3 秒触发爆汗 · 拖头揉头 / 拖脸颊捏脸</sub>
+      <sub>敲键与按键投影 · 连续速打爆汗 · 拖头揉头 / 拖脸颊捏脸</sub>
     </td>
     <td align="center" width="50%" valign="top">
-      <img src="docs/demos/hero-character-switch.webp" alt="一二与布布双角色 4.7 秒专属交接换班及布布白光按键投影演示" width="100%" />
+      <img src="docs/demos/hero-character-switch.webp" alt="一二与布布双向交接换班动画" width="100%" />
       <br />
       <strong>🔄 一二 ↔ 布布 · 4.7s 专属交接换班动画</strong>
       <br />
-      <sub>跳下转椅跑动击掌交接 · 一二粉白键帽粉光 / 布布经典灰键帽白光</sub>
+      <sub>跳下转椅、跑动击掌 · 一二与布布双向交班</sub>
     </td>
   </tr>
 </table>
@@ -74,34 +76,50 @@
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
-      <img src="docs/demos/demo-idle-drinks.webp" alt="短待机随机小憩：喝热茶、吸珍珠奶茶、伸懒腰、揉脸、吹口哨及角色专属补妆和抠鼻屎演示" width="100%" />
+      <img src="docs/demos/demo-idle-drinks.webp" alt="一二喝热茶、布布喝珍珠奶茶及一二喝可乐动画" width="100%" />
       <br />
-      <strong>🎲 短待机随机小憩：饮品 × 趣味小动作</strong>
+      <strong>🎲 短待机小憩：茶 × 奶茶 × 可乐</strong>
       <br />
-      <sub>闲置 25–45 秒后有机会触发喝热茶、吸珍珠奶茶、叠叠乐、伸懒腰、揉脸、吹口哨，以及一二补妆 / 布布抠鼻屎</sub>
+      <sub>热茶、珍珠奶茶与可乐 · 还有伸懒腰、揉脸、吹口哨等随机动作</sub>
     </td>
     <td align="center" width="50%" valign="top">
-      <img src="docs/demos/demo-eat-snacks.webp" alt="右键点播干饭：一二端杯吃泡面与布布抱啃鸡腿演示" width="100%" />
+      <img src="docs/demos/demo-eat-snacks.webp" alt="一二吃泡面、布布吃鸡腿与一二吃饼干动画" width="100%" />
       <br />
-      <strong>🍜 右键点播干饭：吃泡面 × 🍗 吃鸡腿</strong>
+      <strong>🍜 右键点播干饭</strong>
       <br />
-      <sub>右键「互动 → 吃点啥」随时投喂：一二端杯挑面嗦泡面，布布举起大鸡腿鼓脸咀嚼</sub>
+      <sub>吃泡面 · 吃鸡腿 · 吃饼干</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
-      <img src="docs/demos/demo-sleep-settings.webp" alt="深夜或深度挂机趴桌打瞌睡惊醒以及独立设置窗与系统托盘预览" width="100%" />
+      <img src="docs/demos/demo-sleep-settings.webp" alt="布布趴桌打瞌睡并被键鼠唤醒的动画" width="100%" />
       <br />
-      <strong>💤 深夜趴睡惊醒 × ⚙️ 独立设置窗 &amp; 托盘控制</strong>
+      <strong>💤 深夜趴睡与键鼠唤醒</strong>
       <br />
-      <sub>深夜或久坐不动自动趴桌飘 Zzz，键鼠一动立即惊醒回工位；从桌宠右键菜单进入设置</sub>
+      <sub>深度待机时趴桌飘 Zzz · 键鼠输入唤醒回工位</sub>
     </td>
     <td align="center" width="50%" valign="top">
-      <img src="docs/demos/demo-rest-mouse.webp" alt="久坐休息提醒揉脸弹出点我伸懒腰气泡与键鼠正反方向及鼠标三键动效演示" width="100%" />
+      <img src="docs/demos/demo-rest-mouse.webp" alt="揉脸休息提醒与鼠标移动、按键动画" width="100%" />
       <br />
-      <strong>⏰ 久坐休息提醒 × 🖱️ 键鼠方向 &amp; 三键同步</strong>
+      <strong>⏰ 久坐休息提醒 × 🖱️ 鼠标反馈</strong>
       <br />
-      <sub>到点揉脸提示并点击气泡一起伸懒腰 · 支持键鼠正/反向摆放与鼠标左/右/滚轮三键动效</sub>
+      <sub>到点揉脸提示 · 鼠标移动与按键反馈</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <img src="docs/demos/demo-music.webp" alt="一二和布布戴耳机随音乐摇头律动" width="100%" />
+      <br />
+      <strong>🎧 听歌律动</strong>
+      <br />
+      <sub>戴上 BearPods Max 后随节拍摇头 · 支持双角色</sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <img src="docs/demos/demo-team.webp" alt="一二和布布双人协作入场、敲键、思考与击掌动画" width="100%" />
+      <br />
+      <strong>🤝 双人协作</strong>
+      <br />
+      <sub>伙伴入场 · 并排敲键 · 协作思考 · 击掌庆祝</sub>
     </td>
   </tr>
 </table>
@@ -258,6 +276,22 @@ npm run dev
 # 3. 打包当前平台桌面安装程序（单独校验前端可执行 npm run build）
 npm run tauri:build
 ```
+
+<details>
+<summary><b>🖼️ 维护 README 动态演示图</b></summary>
+
+演示图使用内置角色运行时与 Canvas 绘图代码生成，包含统一的卡片背景和动作标注。当前采用键鼠朝向角色的摆放方向。需要 **Node.js 22+**、Chromium / Chrome / Edge，以及带 `libwebp_anim` 编码器的 FFmpeg。
+
+```bash
+node scripts/render-readme-demos.mjs
+
+# 仅重新生成听歌演示
+node scripts/render-readme-demos.mjs --only demo-music
+```
+
+脚本自动查找浏览器。也可通过 `BROWSER_BIN` 和 `FFMPEG_BIN` 环境变量指定可执行文件路径。生成结果写入 `docs/demos/`，动作场景与卡片样式定义在 [readme-demo-scene.ts](scripts/readme-demo-scene.ts)。
+
+</details>
 
 <details>
 <summary>🪟 <b>Windows 打包、安装与覆盖升级说明（NSIS 安装包）</b></summary>

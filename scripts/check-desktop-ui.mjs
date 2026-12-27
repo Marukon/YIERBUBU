@@ -1664,6 +1664,9 @@ async function runTests(port, baseUrl) {
       core: {
         async invoke(cmd, args) {
           window.__mockState.invokes.push({ cmd, args });
+          if (cmd === 'set_ai_preferences' && window.__mockState.holdAiSave) {
+            return new Promise((_, reject) => { window.__mockState.rejectAiSave = reject; });
+          }
           if (cmd === 'ai_status' || cmd === 'set_ai_preferences' || cmd === 'clear_ai_sessions') {
             window.__mockState.ai = args?.preferences ?? window.__mockState.ai ??
               { codex: false, claude: false, reactions: false, team: false,
@@ -1780,6 +1783,13 @@ async function runTests(port, baseUrl) {
     assert(initial.panelVisible, 'Desktop settings pack panel should be visible');
     const ai = await evalJson(`
       const panel = document.querySelector('#ai-settings');
+      const section = document.querySelector('#ai-settings-section');
+      const dialog = document.querySelector('#ai-settings-dialog');
+      const opener = document.querySelector('#ai-settings-open');
+      const closed = !section.hidden && !dialog.open && opener.textContent.includes('AI 编程联动')
+        && section.querySelector('.ai-settings-description')?.textContent.includes('docs/ai-hooks.md');
+      opener.click();
+      const expanded = dialog.open && dialog.matches(':modal');
       const controls = [...panel.querySelectorAll('input')];
       const bindings = document.querySelector('#ai-actions');
       const choices = [...bindings.querySelectorAll('select')];
@@ -1816,11 +1826,67 @@ async function runTests(port, baseUrl) {
         && window.__mockState.ai.actions.attention === 'boba';
       panel.querySelector('button').click();
       await Promise.resolve();
-      return off && valid && saved && attention.value === 'boba' && !panel.hidden
+      document.querySelector('#ai-settings-close').click();
+      return closed && expanded && !dialog.open && off && valid && saved && attention.value === 'boba' && !panel.hidden
         && !controls[0].checked && controls[1].checked && !controls[2].disabled
         && window.__mockState.invokes.at(-1).cmd === 'clear_ai_sessions';
     `);
     assert(ai, 'AI settings should default off, preserve the other tool, and support clearing');
+    const aiFailure = await evalJson(`
+      const state = window.__mockState;
+      const opener = document.querySelector('#ai-settings-open');
+      const dialog = document.querySelector('#ai-settings-dialog');
+      const panel = document.querySelector('#ai-settings');
+      const outside = document.querySelector('#ai-settings-section > [role=alert]');
+      const inside = dialog.querySelector('[role=alert]');
+      const attention = panel.querySelector('[data-ai-action="attention"]');
+      const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      // A fully visible button can leave no room for the alert beneath it.
+      await nextFrame();
+      opener.scrollIntoView({ block: 'end' });
+      if (Math.abs(opener.getBoundingClientRect().bottom - innerHeight) > 1) return false;
+      const errorVisible = () => {
+        const error = outside.getBoundingClientRect();
+        return error.height > 0 && error.top >= 0 && error.bottom <= innerHeight;
+      };
+      const closeDialog = async () => {
+        const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+        document.querySelector('#ai-settings-close').click();
+        if (dialog.open) throw new Error('AI settings did not close');
+        await closed;
+      };
+      opener.click();
+      panel.querySelector('[data-ai="reactions"]').click();
+      await Promise.resolve();
+      const save = () => {
+        attention.value = 'tea';
+        attention.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      state.holdAiSave = true;
+      save();
+      await closeDialog();
+      state.rejectAiSave(new Error('save failed'));
+      await nextFrame();
+      const rolledBack = !dialog.open && !panel.disabled && attention.value === 'boba'
+        && outside.textContent.includes('未能保存') && errorVisible();
+      opener.scrollIntoView({ block: 'end' });
+      opener.click();
+      dialog.scrollTop = dialog.scrollHeight;
+      await nextFrame();
+      const message = inside.getBoundingClientRect();
+      const bounds = dialog.getBoundingClientRect();
+      const visible = inside.textContent === outside.textContent && message.height > 0
+        && message.top >= bounds.top && message.bottom <= bounds.bottom;
+      await closeDialog();
+      if (!errorVisible()) return false;
+      opener.click();
+      state.holdAiSave = false;
+      save();
+      await nextFrame();
+      document.querySelector('#ai-settings-close').click();
+      return rolledBack && visible && state.ai.actions.attention === 'tea' && !inside.textContent && !outside.textContent;
+    `);
+    assert(aiFailure, 'A failed AI save after closing must roll back and stay visible until a successful retry');
     const rapidSelection = await evalJson(`
       const state = window.__mockState;
       state.emit('pet-character-selection', { selection: { packId: 'builtin.yierbubu', memberId: 'yier' }, version: 3 });

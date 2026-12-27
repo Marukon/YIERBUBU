@@ -1,7 +1,7 @@
 import type { Character } from './bearScene';
 import {
   bell, clamp, clipAboveKeyboard, drawChubbyBearArm, easeInOutCubic, easeOutCubic,
-  mix, oval, plateau, smoothStep,
+  mix, oval, plateau, snackExitLift, snackExitReach, smoothStep,
 } from './drawUtils';
 import { drawDrumstickCrumbs, drawDrumstickMouth } from './drumstick';
 
@@ -24,7 +24,6 @@ export interface CookiePose {
   cheekPuff: number;
   blink: number;
   headNod: number;
-  cookieTilt: number;
 }
 
 const ink = '#48241c';
@@ -149,7 +148,6 @@ export function cookiePoseAt(elapsedMs: number): CookiePose {
       cheekPuff,
       blink: 0,
       headNod,
-      cookieTilt: mix(-0.14, 0.08, bringToMouth),
     };
   }
 
@@ -175,7 +173,6 @@ export function cookiePoseAt(elapsedMs: number): CookiePose {
     cheekPuff,
     blink,
     headNod: 0,
-    cookieTilt: -0.14,
   };
 }
 
@@ -188,59 +185,31 @@ export function cookieExitPoseAt(exitElapsedMs: number, from: CookiePose): Cooki
   if (!lifted) {
     const keep = 1 - smoothStep(p);
     return {
+      ...from,
       armReach: from.armReach * keep,
       cookieLift: from.cookieLift * keep,
-      bringToMouth: 0,
-      biteOpen: 0,
-      bitten: from.bitten,
-      mouthLatch: 0,
-      chewStep: 0,
-      crumbAlpha: 0,
-      earLift: 0,
-      cheekPuff: 0,
-      blink: 0,
-      headNod: 0,
-      cookieTilt: from.cookieTilt * keep,
     };
   }
 
   const fadeFast = 1 - smoothStep(p / 0.28);
-  const cookieLift = from.cookieLift * (1 - easeInOutCubic((p - 0.06) / 0.74));
-  const armReach = from.armReach * (1 - easeInOutCubic((p - 0.10) / 0.86));
 
+  // 被打断时直接从当前握姿放下，避免先回到胸前再改变方向。
   return {
-    armReach,
-    cookieLift,
-    bringToMouth: from.bringToMouth * fadeFast,
+    ...from,
+    armReach: from.armReach * snackExitReach(p),
+    cookieLift: from.cookieLift * snackExitLift(p),
     biteOpen: from.biteOpen * fadeFast,
-    bitten: from.bitten,
     mouthLatch: from.mouthLatch * fadeFast,
-    chewStep: from.chewStep,
     crumbAlpha: from.crumbAlpha * (1 - smoothStep(p / 0.22)),
     earLift: from.earLift * fadeFast,
     cheekPuff: from.cheekPuff * fadeFast,
     blink: from.blink * fadeFast,
     headNod: from.headNod * fadeFast,
-    cookieTilt: mix(0, from.cookieTilt, cookieLift),
   };
 }
 
-function drawCookieProp(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  rot: number,
-  bitten: boolean,
-  alpha: number,
-): void {
-  if (alpha <= 0.01) return;
-
+function drawCookieProp(ctx: CanvasRenderingContext2D, bitten: boolean): void {
   const body = bitten ? cookieBittenPath : cookieWholePath;
-
-  ctx.save();
-  ctx.globalAlpha *= alpha;
-  ctx.translate(x, y);
-  ctx.rotate(rot);
 
   ctx.fillStyle = cookieBase;
   ctx.fill(body);
@@ -286,8 +255,6 @@ function drawCookieProp(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.stroke(body);
-
-  ctx.restore();
 }
 
 export function drawCookieOverlay(
@@ -305,20 +272,16 @@ export function drawCookieOverlay(
   drawDrumstickCrumbs(ctx, pose);
   ctx.restore();
 
-  if (pose.armReach <= 0.005 && pose.cookieLift <= 0.005) return;
+  if (pose.cookieLift <= 0.005) return;
 
   const fur = furColors[character];
-  const { armReach: reach, cookieLift: lift, bringToMouth: bring } = pose;
+  const { cookieLift: lift, bringToMouth: bring } = pose;
 
-  // 固定稳健的胸前位与送嘴位（直接走熊体坐标系，不随头部微点产生二次抖动）
-  const restX = 95.5;
-  const restY = 143.5 + (1 - lift) * 38;
-  const biteTargetX = 103.8;
-  const biteTargetY = 130.5;
-
-  const cookieX = mix(restX, biteTargetX, bring);
-  const cookieY = mix(restY, biteTargetY, bring);
-  const cookieRot = pose.cookieTilt;
+  // 送嘴时抬高 13，退场时从当前高度回到键盘后同一落点。
+  const cookieX = mix(95.5, 103.8, bring);
+  const drop = 1 - lift;
+  const cookieY = 143.5 - 13 * bring * lift + drop * (28 + 12 * drop * drop);
+  const cookieRot = mix(-0.14, 0.08, bring);
 
   // 固定握持饼干左下缘，熊爪圆润短粗、干脆利落不甩动
   const gripLocalX = -11.4;
@@ -332,23 +295,17 @@ export function drawCookieOverlay(
   clipAboveKeyboard(ctx, -0.8);
   ctx.transform(bearToScene.a, bearToScene.b, bearToScene.c, bearToScene.d, bearToScene.e, bearToScene.f);
 
-  if (lift > 0.005) {
-    drawCookieProp(
-      ctx,
-      cookieX,
-      cookieY,
-      cookieRot,
-      pose.bitten,
-      smoothStep(lift / 0.28),
-    );
-  }
+  ctx.save();
+  ctx.translate(cookieX, cookieY);
+  ctx.rotate(cookieRot);
+  drawCookieProp(ctx, pose.bitten);
+  ctx.restore();
 
-  // 单手熊臂：肩根稳稳扎在键盘后沿以下（y=167.5），不浮空、不割裂下巴线条，粗壮圆润不晃动
-  const shX = mix(75.5, 77.5, lift);
-  const shY = mix(180.0, 167.5, lift);
-  const palmX = mix(75.5, gripX, reach);
-  const palmY = mix(178.0, gripY, lift);
-  drawChubbyBearArm(ctx, fur, shX, shY, palmX, palmY, 9.2, -1.2 * reach, 1.8 * lift, ink);
+  // 握点已经包含饼干的完整位移。只让臂根回落，掌心不再单独向键盘插值。
+  drawChubbyBearArm(
+    ctx, fur, mix(74, 77.5, lift), mix(180, 167.5, lift),
+    gripX, gripY, 9.2, -1.2 * pose.armReach, 1.8 * lift, ink,
+  );
 
   ctx.restore();
 }

@@ -1,6 +1,7 @@
 import type { Character } from './bearScene';
 import {
-  bell, clamp, clipAboveKeyboard, drawChubbyBearArm, easeInOutCubic, easeOutCubic, mix, plateau, smoothStep,
+  bell, clamp, clipAboveKeyboard, drawChubbyBearArm, easeInOutCubic, easeOutCubic,
+  mix, plateau, snackExitLift, snackExitReach, smoothStep,
 } from './drawUtils';
 
 export const drumstickEnterMs = 1_350;
@@ -196,8 +197,8 @@ export function drumstickExitPoseAt(exitElapsedMs: number, from: DrumstickPose):
   }
 
   const fadeFast = 1 - smoothStep(p / 0.26);
-  const drumLift = from.drumLift * (1 - easeInOutCubic((p - 0.08) / 0.70));
-  const armReach = from.armReach * (1 - easeInOutCubic((p - 0.14) / 0.86));
+  const drumLift = from.drumLift * snackExitLift(p);
+  const armReach = from.armReach * snackExitReach(p);
 
   return {
     armReach,

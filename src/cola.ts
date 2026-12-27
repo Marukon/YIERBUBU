@@ -1,7 +1,7 @@
 import type { Character } from './bearScene';
 import {
   clamp, clipAboveKeyboard, drawChubbyBearArm, easeInOutCubic, easeOutCubic,
-  fillRoundRect, mix, oval, plateau, smoothStep,
+  fillRoundRect, mix, oval, plateau, snackExitLift, snackExitReach, smoothStep,
 } from './drawUtils';
 
 export const colaEnterMs = 1_100;
@@ -14,6 +14,7 @@ export const colaDurationMs = colaEnterMs + colaCycleMs * colaCycles;
 export interface ColaPose {
   armReach: number;
   canLift: number;
+  exitGripOffsetY?: number;
   suck: number;
   blink: number;
   mouthLatch: number;
@@ -98,6 +99,15 @@ export function colaPoseAt(elapsedMs: number): ColaPose {
   };
 }
 
+function colaBaseY(lift: number, suck: number): number {
+  const drop = 1 - lift;
+  return 145.8 - 0.3 * suck + drop * (28 + 32 * drop * drop);
+}
+
+function colaPalmY(baseY: number, lift: number): number {
+  return mix(178, baseY + 4.4, lift);
+}
+
 export function colaExitPoseAt(exitElapsedMs: number, from: ColaPose): ColaPose | null {
   const lifted = from.canLift > 0.12;
   const duration = lifted ? colaExitMs : 240;
@@ -107,19 +117,19 @@ export function colaExitPoseAt(exitElapsedMs: number, from: ColaPose): ColaPose 
   if (!lifted) {
     const keep = 1 - smoothStep(p);
     return {
+      ...from,
       armReach: from.armReach * keep,
       canLift: from.canLift * keep,
-      suck: 0,
-      blink: 0,
-      mouthLatch: 0,
-      browAlpha: 0,
     };
   }
 
   const suckFade = 1 - smoothStep(p / 0.24);
+  // 记录退场开始时的握点，抬罐途中被打断也不会跳位。
+  const startY = colaBaseY(from.canLift, from.suck);
   return {
-    armReach: from.armReach * (1 - easeInOutCubic((p - 0.16) / 0.84)),
-    canLift: from.canLift * (1 - easeInOutCubic((p - 0.08) / 0.72)),
+    armReach: from.armReach * snackExitReach(p),
+    canLift: from.canLift * snackExitLift(p),
+    exitGripOffsetY: colaPalmY(startY, from.canLift) - startY,
     suck: from.suck * suckFade,
     blink: from.blink * suckFade,
     mouthLatch: from.mouthLatch * (1 - smoothStep(p / 0.28)),
@@ -326,48 +336,47 @@ export function drawColaOverlay(
   headTransform: DOMMatrix,
   bearToScene: DOMMatrix,
 ): void {
-  if (pose.armReach <= 0.005 && pose.canLift <= 0.005) return;
+  if (pose.canLift <= 0.005) return;
   const fur = furColors[character];
-  const { armReach: reach, canLift: lift, suck } = pose;
+  const { canLift: lift, suck, exitGripOffsetY } = pose;
   const canSqueeze = suck * 0.4;
 
-  // 初始行程 60 使 lift=0 时吸管顶端完全藏在键盘裁切线下方，入退场通过 clipAboveKeyboard 自然探出与收回
-  const liftY = (1 - lift) * 60;
   const canX = 101.2;
-  const canY = 145.8 + liftY - 0.3 * suck;
+  const drop = 1 - lift;
+  const baseY = colaBaseY(lift, suck);
+  const palmY = colaPalmY(baseY, lift);
+  // 手臂沿原轨迹下摆，罐身跟随掌心。手藏到键盘后，再让吸管走完剩余行程。
+  const canY = exitGripOffsetY === undefined ? baseY
+    : mix(baseY, palmY - exitGripOffsetY, smoothStep((lift - 0.20) / 0.27));
 
   ctx.save();
   clipAboveKeyboard(ctx, -0.8);
   ctx.transform(bearToScene.a, bearToScene.b, bearToScene.c, bearToScene.d, bearToScene.e, bearToScene.f);
 
-  if (lift > 0.005) {
-    const sy = 1 + 0.016 * canSqueeze;
-    const strawBaseX = canX;
-    const strawBaseY = canY + (canTopY + 1.4) * sy;
-    const kneeX = strawBaseX;
-    const kneeY = strawBaseY - 7.8;
-    const mouthCenter = headTransform.transformPoint({
-      x: 110.8,
-      y: 113.8 + suck * 0.5,
-    });
-    const tipX = mix(strawBaseX + 6.0, mouthCenter.x, pose.mouthLatch);
-    const tipY = mix(strawBaseY - 19.5, mouthCenter.y, pose.mouthLatch);
+  const sy = 1 + 0.016 * canSqueeze;
+  const strawBaseY = canY + (canTopY + 1.4) * sy;
+  const mouthCenter = headTransform.transformPoint({
+    x: 110.8,
+    y: 113.8 + suck * 0.5,
+  });
+  const tipX = mix(canX + 6.0, mouthCenter.x, pose.mouthLatch);
+  const tipY = mix(strawBaseY - 19.5, mouthCenter.y, pose.mouthLatch);
 
-    drawBentStraw(ctx, strawBaseX, strawBaseY, kneeX, kneeY, tipX, tipY);
+  drawBentStraw(ctx, canX, strawBaseY, canX, strawBaseY - 7.8, tipX, tipY);
 
-    ctx.save();
-    ctx.translate(canX, canY);
-    drawColaCan(ctx, canSqueeze);
-    ctx.restore();
-  }
+  ctx.save();
+  ctx.translate(canX, canY);
+  drawColaCan(ctx, canSqueeze);
+  ctx.restore();
 
+  // 沿用鸡腿的下摆方式，臂根和爪心分别回落到键盘后。
   const canLeft = canX - canHW * (1 - 0.02 * canSqueeze);
-  const leftPalmX = mix(75, canLeft + 0.8, reach);
-  const leftPalmY = mix(178, canY + 4.4, lift);
-  const leftShX = mix(75, 78, lift);
-  const leftShY = mix(176, 163, lift);
-  drawChubbyBearArm(ctx, fur, leftShX, leftShY, leftPalmX, leftPalmY, 8.5, -1.8 * reach, 2.8, ink);
-
+  const reach = Math.max(lift, pose.armReach);
+  drawChubbyBearArm(
+    ctx, fur, mix(74, 78, lift), mix(180, 163 + 8 * drop, lift),
+    mix(74, canLeft + 0.8, reach), palmY,
+    8.5, -1.8 * reach, 2.8 * lift, ink,
+  );
   ctx.restore();
 
   if (pose.mouthLatch >= 0.45) {

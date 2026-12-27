@@ -177,3 +177,12 @@ export function drawChubbyBearArm(
   ctx.lineJoin = 'round';
   ctx.stroke();
 }
+
+// 与吃鸡腿共用退场节奏：掌心先落，手臂向身体收回的动作稍后开始。
+export function snackExitLift(p: number): number {
+  return 1 - easeInOutCubic((p - 0.08) / 0.70);
+}
+
+export function snackExitReach(p: number): number {
+  return 1 - easeInOutCubic((p - 0.14) / 0.86);
+}

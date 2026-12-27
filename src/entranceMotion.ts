@@ -1,15 +1,10 @@
 import { bell, clamp, plateau, smoothStep } from './drawUtils';
-import { endFrame, exitMotionAt } from './exitMotion';
+import { endFrame, exitMotionAt, frameDurationMs, prepMs, startFrame } from './exitMotion';
+import {
+  highFiveFrameMs, highFiveReleaseFrame as releaseEnd, highFiveReturnFrames as returnFrames, reviewMs,
+} from './sceneTiming';
 
-export const highFiveFrameMs = 90;
-const releaseEnd = 14;
-const returnFrames = 5;
-export const highFiveMs = (releaseEnd + returnFrames) * highFiveFrameMs;
-
-// 仅在双人办公时接受 teamReview，当前这一轮敲键结束后才插入托腮。
-// 左侧继续完整的七拍敲键，回到原来的落键相位后再开始击掌。
-export const typingBeatMs = 270;
-export const reviewMs = 7 * typingBeatMs;
+export { highFiveFrameMs, highFiveMs, reviewMs, typingBeatMs } from './sceneTiming';
 
 export function reviewPoseAt(ms: number) {
   const enter = 420;
@@ -53,11 +48,21 @@ export function highFivePoseAt(elapsedMs: number) {
 
 export type HighFivePose = ReturnType<typeof highFivePoseAt>;
 
+const offscreenFrame = 17;
+export const guestZoomStartMs = prepMs + (offscreenFrame - startFrame) * frameDurationMs;
+
+// WebKit retains glyphs at each distinct keyboard scale. Sample the two zooms
+// at the same 1% positions before easing. This bounds the scale set without
+// changing the scene clock or dropping frames (at most 4.24 ms of rounding).
+export function teamZoomTime(ms: number, duration: number): number {
+  if (ms <= 0 || ms >= duration) return ms;
+  return Math.round(ms * 100 / duration) * duration / 100;
+}
+
 // 右侧工位离画面边缘更近。转椅滑出后，余下的退场时间正好用于拉回左侧工位。
 export function guestExitPoseAt(elapsedMs: number) {
   const motion = exitMotionAt(elapsedMs);
   const { rawFrame } = motion;
-  const offscreenFrame = 17;
   return {
     motion,
     visible: rawFrame < offscreenFrame,

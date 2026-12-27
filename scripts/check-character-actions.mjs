@@ -82,7 +82,7 @@ const { WARM_DEVICE_THEME, COOL_DEVICE_THEME } = deviceThemeMod;
 
 // Paired team motion keeps the typing interval, meets on the seventh pose of yes.gif and releases before idle.
 {
-  const { highFiveFrameMs, highFiveMs, highFivePoseAt, guestExitPoseAt } =
+  const { highFiveFrameMs, highFiveMs, highFivePoseAt, guestExitPoseAt, guestZoomStartMs, teamZoomTime } =
     await loadTsModule('src/entranceMotion.ts');
   assert.equal(BUILTIN_TIMINGS.entranceMs, 3000);
   assert.equal(highFiveMs, 1710);
@@ -126,6 +126,24 @@ const { WARM_DEVICE_THEME, COOL_DEVICE_THEME } = deviceThemeMod;
     prev = zoom;
   }
   assert.equal(prev, 1);
+
+  // Scheduling jitter must not create a new keyboard text scale on every replay.
+  assert.equal(guestExitPoseAt(guestZoomStartMs - 0.01).visible, true);
+  assert.equal(guestExitPoseAt(guestZoomStartMs).visible, false);
+  const scales = new Set();
+  for (const duration of [550, BUILTIN_TIMINGS.exitMs - guestZoomStartMs]) {
+    let previous = 0;
+    for (let t = 0; t < duration; t += 0.25) {
+      const sample = teamZoomTime(t, duration);
+      assert(sample >= previous && sample <= duration);
+      assert(Math.abs(sample - t) <= 4.25);
+      scales.add((sample / duration).toFixed(6));
+      previous = sample;
+    }
+    assert.equal(teamZoomTime(duration, duration), duration);
+    assert.equal(teamZoomTime(duration + 1, duration), duration + 1);
+  }
+  assert(scales.size <= 101);
 }
 
 // Review duration stays an exact multiple of the seven-key typing beat and settles cleanly at both ends.

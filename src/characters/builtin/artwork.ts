@@ -2,6 +2,7 @@ export { drawCheekPinchFrame } from '../../cheekPinch';
 export { drawCheekRubFrame } from '../../cheekRub';
 export { drawCharacterSwitch, switchHoldUntil } from '../../characterSwitch';
 export { drawExit, exitHoldUntil, exitMs } from '../../exit';
+export { releaseGuestStrip } from '../../entranceWork';
 export { drawTeamScene, teamSceneHoldUntil } from '../../teamScene';
 export { drawHeadStackFrame } from '../../headStack';
 export { drawCheekKissFrame } from '../../cheekKiss';

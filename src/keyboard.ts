@@ -726,6 +726,8 @@ interface KeyboardLayer {
   devicesFacePet: boolean;
   scaleX: number;
   scaleY: number;
+  paired: boolean;
+  offsetX: number;
   offsetY: number;
 }
 
@@ -844,22 +846,59 @@ function excludeKeys(ctx: CanvasRenderingContext2D, layer: KeyboardLayer): void 
   }
 }
 
+// On the translated team keyboard the deck overlaps the host. WebKit rounds
+// the antialiased rim differently if we first flatten it onto transparency.
+// Keep only the opaque inset on the bitmap. Integer scanlines avoid a second
+// antialiased edge. This runs once per keyboard, never on a keystroke.
+function clipKeyArea(
+  ctx: CanvasRenderingContext2D, matrix: DOMMatrix, deckWidth: number, deckHeight: number,
+): void {
+  const { a, b, c, d, e, f } = matrix.inverse();
+  const path = new Path2D();
+  const radius = deckRadius - 3.6; // leave one frame stroke between the bitmap and the outer rim
+  const { width, height } = ctx.canvas;
+  for (let y = 0; y < height; y++) {
+    const tx = c * (y + 0.5) + e;
+    const ty = d * (y + 0.5) + f;
+    let left = -1;
+    for (let x = 0; x <= width; x++) {
+      const px = a * (x + 0.5) + tx;
+      const py = b * (x + 0.5) + ty;
+      const dx = Math.max(deckRadius - px, 0, px - deckWidth + deckRadius);
+      const dy = Math.max(deckRadius - py, 0, py - deckHeight + deckRadius);
+      if (dx * dx + dy * dy <= radius * radius) {
+        if (left < 0) left = x;
+      } else if (left >= 0) {
+        path.rect(left, y, x - left, 1);
+        break;
+      }
+    }
+  }
+  ctx.clip(path);
+}
+
 // Rasterize moving keys on the empty scene at their exact device coordinates.
 // Never leave the key cutouts active on vector art. WebKit can change the
 // antialiasing of a distant outline even when it misses every cutout.
 export function beginKeyboard(
   ctx: CanvasRenderingContext2D, depths: ReadonlyMap<KeyPlacement, number>, theme: DeviceThemeInput,
   devicesFacePet: boolean, layout: KeyboardLayout, backgroundBottom: (x: number) => number,
+  paired = false,
 ): KeyboardLayer | undefined {
   const resolvedTheme = resolveDeviceTheme(theme).keyboard;
-  const layer = getKeyboardLayer(ctx, depths, resolvedTheme, devicesFacePet, layout, true);
+  const layer = getKeyboardLayer(ctx, depths, resolvedTheme, devicesFacePet, layout, true, paired);
   if (!layer) return;
   updateKeys(layer, depths);
+  // A patch crossing the rim needs the original vector paint order.
+  if (paired && layer.dirty.length && !layer.opaque) return;
   if (!layer.dirty.length || layer.scratchContent === 'compact') return layer;
-  // Both clips slope down to the right. Leave a two-device-pixel margin.
-  let behind = false;
+  // The paired deck will be painted over the scene. Keep its moving keys
+  // in the small scratch row even if they miss the chair and torso.
+  let behind = paired;
   for (const patch of layer.dirty) {
-    const right = (patch.right + layer.originX) / layer.scaleX;
+    if (behind) break;
+    // Both clips slope down to the right. Leave a two-device-pixel margin.
+    const right = (patch.right + layer.originX - layer.offsetX) / layer.scaleX;
     const top = (patch.top + layer.originY - layer.offsetY - 2) / layer.scaleY;
     if (top < backgroundBottom(right)) {
       behind = true;
@@ -912,6 +951,9 @@ export function beginKeyboard(
 }
 
 export function finishKeyboard(ctx: CanvasRenderingContext2D, layer: KeyboardLayer): void {
+  if (layer.paired) {
+    drawKeys(ctx, null, layer.theme, layer.devicesFacePet, layer.layout);
+  }
   ctx.save();
   ctx.resetTransform();
   if (layer.dirty.length && (layer.scratchContent !== 'compact' || !layer.opaque)) excludeKeys(ctx, layer);
@@ -954,7 +996,7 @@ function compositeKeys(ctx: CanvasRenderingContext2D, layer: KeyboardLayer, dept
     if (scratch.canvas.height !== layer.height) scratch.canvas.height = layer.height;
     scratch.resetTransform();
     if (!layer.opaque) scratch.clearRect(0, originY, layer.width, bitmap.height);
-    scratch.setTransform(layer.scaleX, 0, 0, layer.scaleY, 0, layer.offsetY);
+    scratch.setTransform(layer.scaleX, 0, 0, layer.scaleY, layer.offsetX, layer.offsetY);
     drawKeys(scratch, depths, layer.theme, layer.devicesFacePet, layer.layout, layer.marked, layer.opaque);
     layer.scratchContent = 'patches';
   }
@@ -983,20 +1025,25 @@ function compositeKeys(ctx: CanvasRenderingContext2D, layer: KeyboardLayer, dept
 
 function getKeyboardLayer(
   ctx: CanvasRenderingContext2D, depths: ReadonlyMap<KeyPlacement, number>, theme: DeviceThemePreset,
-  devicesFacePet: boolean, layout: KeyboardLayout, cleanFrame: boolean,
+  devicesFacePet: boolean, layout: KeyboardLayout, cleanFrame: boolean, paired = false,
 ): KeyboardLayer | undefined {
   if (ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over') return;
   const transform = ctx.getTransform();
   const { width, height } = ctx.canvas;
   if (transform.a <= 0 || transform.d <= 0 || transform.b || transform.c ||
-      transform.e || transform.f < 0 || !width || !height) return;
-  // Only the permanent top padding keeps the stage bottom anchored. A moving
-  // scene (e.g. the rest reminder) needs its original vector drawing path.
-  if (transform.f && Math.abs(transform.f + transform.d * scene.height - height) > .01) return;
+      transform.f < 0 || !width || !height) return;
+  if (paired) {
+    // At small scales a key and the rim can share an antialiased pixel.
+    if (Math.min(transform.a, transform.d) < 0.45) return;
+  } else {
+    // Only permanent top padding keeps the stage bottom anchored. Moving
+    // cameras and reminders must not rebuild a translated layer every frame.
+    if (transform.e || (transform.f && Math.abs(transform.f + transform.d * scene.height - height) > .01)) return;
+  }
   let cached = keyboardLayer;
-  if (!cached || cached.theme !== theme || cached.layout !== layout ||
+  if (!cached || cached.paired !== paired || cached.theme !== theme || cached.layout !== layout ||
       cached.devicesFacePet !== devicesFacePet || cached.scaleX !== transform.a || cached.scaleY !== transform.d ||
-      cached.offsetY !== transform.f || cached.width !== width || cached.height !== height) {
+      cached.offsetX !== transform.e || cached.offsetY !== transform.f || cached.width !== width || cached.height !== height) {
     releaseKeyboardLayer();
     // Crop in device pixels to retain the exact subpixel placement of text and strokes.
     const { projection, deckWidth, deckHeight } = layoutFor(layout);
@@ -1018,9 +1065,10 @@ function getKeyboardLayer(
     if (!cleanFrame) scratch.setTransform(transform);
     source.save();
     drawKeys(source, new Map(), theme, devicesFacePet, layout);
-    layer.drawImage(source.canvas, -originX, -originY);
     matrix.e -= originX;
     matrix.f -= originY;
+    if (paired) clipKeyArea(layer, matrix, deckWidth, deckHeight);
+    layer.drawImage(source.canvas, -originX, -originY);
     const { bounds, starts, neighbours } = keyPatches(source, layout, devicesFacePet, matrix);
     if (cleanFrame) {
       source.resetTransform();
@@ -1028,7 +1076,8 @@ function getKeyboardLayer(
     }
     source.restore();
     cached = {
-      bitmap, theme, layout, devicesFacePet, scaleX: transform.a, scaleY: transform.d, offsetY: transform.f,
+      bitmap, theme, layout, devicesFacePet, paired,
+      scaleX: transform.a, scaleY: transform.d, offsetX: transform.e, offsetY: transform.f,
       scratch, width, height, originX, originY, bounds, starts, neighbours,
       marked: new Uint8Array(bounds.length), dirty: [], opaque: false, scratchContent: null,
       region: { left: 0, top: 0, right: 0, bottom: 0 }, packedWidth: 0, packedHeight: 0,
@@ -1057,7 +1106,7 @@ export function drawKeyboard(
 }
 
 function drawKeys(
-  ctx: CanvasRenderingContext2D, pressDepths: ReadonlyMap<KeyPlacement, number>, theme: DeviceThemeInput,
+  ctx: CanvasRenderingContext2D, pressDepths: ReadonlyMap<KeyPlacement, number> | null, theme: DeviceThemeInput,
   devicesFacePet: boolean, layout: KeyboardLayout, parts?: Uint8Array, interior = false,
 ): void {
   const { deckWidth, deckHeight, projection, positions } = layoutFor(layout);
@@ -1071,6 +1120,10 @@ function drawKeys(
   // a solid rectangle can shift antialiased edges by one colour level in WebKit.
   roundedBox(ctx, 0, 6, deckWidth, deckHeight, deckRadius, palette.frame, interior ? 0 : 3.6);
   roundedBox(ctx, 0, 0, deckWidth, deckHeight, deckRadius, palette.deck, interior ? 0 : 3.2);
+  if (!pressDepths) {
+    ctx.restore();
+    return;
+  }
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';

@@ -266,7 +266,96 @@ window.addEventListener('load', () => {
       });
     }
     release();
+    // The preview path paints vectors over an existing scene. Compare it to
+    // the live path on the same artwork, including subpixel camera transforms.
+    current.releaseInteractionLayers();
+    const guest = character === '一二' ? '布布' : '一二';
+    const desk = { mouse: current.mouseHomeFor(layout), keyboardLayout: layout, devicesFacePet: reverse, pressDepths: new Map() };
+    const live = { leftPaw: null, rightPaw: null, headRub: { x: 0, y: 0, amount: 0 }, blend: 0, active: false };
+    function work(t, review = null, attention = null) {
+      check('pair ' + [t, review, attention, live.active], (lib, ctx) => {
+        ctx.save();
+        ctx.setTransform(width / 600, 0, 0, height / 550, 0, height * 50 / 550);
+        current.drawPairWorkFrame(ctx, t, character, guest, desk, review, null,
+          { ...live, cleanFrame: lib === current }, attention);
+        ctx.restore();
+      });
+    }
+    work(549);
+    if (current.basePixels() || current.guestCanvas()) throw new Error('Cached a moving camera');
+    for (const t of [550, 750, 887, 920, 1000, 1080, 1160, 1240]) work(t);
+    const strip = current.guestCanvas();
+    if (!strip || strip.width * strip.height > 2 * 1024 * 1024) throw new Error('Missing or oversized guest strip');
+    work(1280, 180);
+    work(1350, null, 360);
+    live.active = true;
+    live.blend = 1;
+    for (const code of ['KeyF', 'Escape']) {
+      const key = current.keyForCode(code, layout);
+      for (const depth of [0.4, 1]) {
+        desk.pressDepths.set(key, depth);
+        live.leftPaw = { aim: current.keyPoint(key, depth, reverse, layout), swing: 1, pressDepth: depth };
+        work(1450);
+      }
+      desk.pressDepths.clear();
+    }
+    if (strip !== current.guestCanvas()) throw new Error('Reallocated the guest while typing');
+    if (width === 672 && (!current.basePixels() || current.basePixels() > width * height / 4)) {
+      throw new Error('Missing or oversized settled keyboard');
+    }
+    current.releaseInteractionLayers();
+    current.releaseGuestStrip();
+    if (strip.width || current.guestCanvas() || current.scratchPixels() || current.basePixels()) {
+      throw new Error('Team backing stores survived release');
+    }
     for (const { ctx } of pair) ctx.canvas.width = 0;
+  }
+
+  // Count text submissions rather than timing a busy CI runner. Replaying a
+  // zoom slightly out of phase should reuse glyph scales instead of continually
+  // giving WebKit new font transforms.
+  function checkTeamText() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 672;
+    canvas.height = 616;
+    const ctx = canvas.getContext('2d');
+    const desk = { mouse: current.mouseHomeFor('87'), keyboardLayout: '87', devicesFacePet: true, pressDepths: new Map() };
+    const input = { leftPaw: null, rightPaw: null, headRub: { x: 0, y: 0, amount: 0 }, blend: 0, active: false, cleanFrame: true };
+    const scales = new Set();
+    let labels = 0;
+    const fill = ctx.fillText;
+    ctx.fillText = function (...args) {
+      labels++;
+      if (args[0] === 'F') scales.add(this.getTransform().a.toFixed(5));
+      fill.apply(this, args);
+    };
+    function frame(phase, ms) {
+      ctx.setTransform(1.12, 0, 0, 1.12, 0, 56);
+      ctx.clearRect(0, -50, 600, 550);
+      current.drawTeamScene(ctx, {
+        guest: '布布', phase, elapsedMs: current.showEndMs + ms, phaseElapsedMs: ms,
+        workAfterShowMs: ms, highFiveAtWorkMs: 2048, attentionElapsedMs: null,
+      }, '一二', desk, null, input);
+    }
+    for (const offset of [0.3, 4.1, 9.7, 12.6]) {
+      for (let ms = offset; ms < 550; ms += 1000 / 60) frame('entering', ms);
+      for (let ms = 1850 + offset; ms < 2700; ms += 1000 / 60) frame('exiting', ms);
+    }
+    if (scales.size < 50 || scales.size > 101) throw new Error('Unexpected team glyph scale count: ' + scales.size);
+    frame('working', 2048);
+    labels = 0;
+    for (let i = 0; i < 120; i++) frame('working', 2048 + i * 1000 / 60);
+    if (labels >= 1200) throw new Error('Redrew key labels during team typing: ' + labels);
+    for (const phase of ['highFive', 'exiting']) {
+      frame('working', 2048);
+      const strip = current.guestCanvas();
+      if (!strip || !current.basePixels()) throw new Error('Missing work layers before ' + phase);
+      frame(phase, 0);
+      if (strip.width || current.guestCanvas() || current.scratchPixels() || current.basePixels()) {
+        throw new Error('Work layers survived ' + phase);
+      }
+    }
+    canvas.width = 0;
   }
 
   // Older WKWebView versions lack roundRect on both the scene and keyboard cache.
@@ -352,6 +441,7 @@ window.addEventListener('load', () => {
   }
 
   try {
+    checkTeamText();
     checkLegacyCanvas();
     checkFishingEars();
     const layouts = ['87', '98', '104', '108'];

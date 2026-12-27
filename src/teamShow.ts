@@ -3,7 +3,7 @@ import { drawRaise } from './aiRaise';
 import { restingEars } from './aiVectorFrame';
 import {
   bearToScene, bubuHeadSegments, sideHeadSegments, collar, colors, drawBearScene, drawSceneChair, drawWorkstation, ink, outlineWidth,
-  type Character, type HeadRubMotion, type PawMotion, type Workstation,
+  prepareDeskKeyboard, type Character, type HeadRubMotion, type PawMotion, type Workstation,
 } from './bearScene';
 import {
   appendRoundRect, bell, clamp, clipAboveKeyboard, mix, oval, plateau, scene, smoothStep,
@@ -13,7 +13,8 @@ import {
   SHOW_ENTRANCE_FRAMES, type EarSpec, type EyeSpec, type MouthSpec, type Pt, type ShowHeadData,
 } from './entranceShowData';
 import {
-  drawEmergerMirroredWork, segmentsToHeadPaths, drawNearBubuEar, showNearEar, drawTongueMouth,
+  drawEmergerMirroredWork, prepareWorkGuest, paintWorkGuest, segmentsToHeadPaths,
+  drawNearBubuEar, showNearEar, drawTongueMouth,
   HOST_GROUP_END_SCALE, HOST_GROUP_END_TX, HOST_GROUP_END_TY, WORK_CAMERA_SETTLE_MS, seatSpacing, drawRestingLaptop,
 } from './entranceWork';
 import { drawEntranceThink } from './entranceThink';
@@ -42,6 +43,8 @@ const HOST_NEAR_KEYS = ['KeyF', 'KeyG', 'KeyT', 'KeyF', 'KeyR', 'KeyG', 'KeyH'] 
 const HOST_FAR_KEYS = ['KeyK', 'KeyL', 'KeyO', 'KeyP', 'KeyI', 'KeyK', 'KeyO'] as const;
 
 export interface HostLiveInput {
+  /** Only the live renderer can lend an empty canvas before painting the host. */
+  readonly cleanFrame?: boolean;
   readonly leftPaw: PawMotion | null;
   readonly rightPaw: PawMotion | null;
   readonly headRub: HeadRubMotion;
@@ -660,6 +663,7 @@ export function drawPairWorkFrame(
   const settleP = smoothStep(afterShowMs / settlePhaseMs);
   const hostTypingMs = Math.max(0, afterShowMs - settlePhaseMs);
   const cameraP = smoothStep(afterShowMs / WORK_CAMERA_SETTLE_MS);
+  const cleanFrame = cameraP === 1 && liveInput?.cleanFrame ? 'paired' : false;
   const useRaise = attentionElapsedMs !== null && afterShowMs >= 420;
   const useLive = !useRaise && Boolean(liveInput && liveInput.active && afterShowMs >= 420);
   const autoScale = liveInput ? 1 - liveInput.blend : 1;
@@ -668,15 +672,17 @@ export function drawPairWorkFrame(
     : buildHostShrunkSceneTyping(host, workstation, settleP * autoScale, hostTypingMs);
   const returnMs = 420;
   const splitHostKeyboard = afterShowMs < returnMs;
+  const strip = cleanFrame && reviewElapsedMs === null ? prepareWorkGuest(ctx, guest, afterShowMs) : undefined;
 
   ctx.save();
   applyHostCamera(ctx, cameraP);
   if (splitHostKeyboard) {
     drawReturningHost(ctx, host, smoothStep(afterShowMs / returnMs), worn);
   } else if (useRaise && attentionElapsedMs !== null) {
+    const keys = cleanFrame ? prepareDeskKeyboard(ctx, workstation, host, true) : undefined;
     drawSceneChair(ctx, host);
     drawRaise(ctx, host, attentionElapsedMs, worn);
-    drawWorkstation(ctx, workstation, host, 1);
+    drawWorkstation(ctx, workstation, host, 1, keys);
   } else if (useLive && liveInput) {
     drawBearScene(
       ctx,
@@ -693,7 +699,7 @@ export function drawPairWorkFrame(
       false,
       liveInput.gazeOffset,
       liveInput.typingOffset,
-      false,
+      cleanFrame,
       worn,
     );
   } else if (hostScene) {
@@ -712,7 +718,7 @@ export function drawPairWorkFrame(
       false,
       hostScene.gaze,
       undefined,
-      false,
+      cleanFrame,
       worn,
     );
   }
@@ -723,7 +729,8 @@ export function drawPairWorkFrame(
     return;
   }
   const last = SHOW_ENTRANCE_FRAMES[SHOW_ENTRANCE_FRAMES.length - 1];
-  drawEmergerMirroredWork(ctx, guest, last.emerger!, gifToScene, afterShowMs);
+  if (strip) paintWorkGuest(ctx, strip);
+  else drawEmergerMirroredWork(ctx, guest, last.emerger!, gifToScene, afterShowMs);
 
   if (splitHostKeyboard && hostScene) {
     ctx.save();

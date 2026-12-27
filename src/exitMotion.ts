@@ -1,6 +1,7 @@
 import { clamp, easeOutCubic } from './drawUtils';
+import { exitMs } from './sceneTiming';
 
-export const exitMs = 2_700;
+export { exitMs };
 export const prepMs = 160;
 export const startFrame = 3;
 export const trembleFrame = 6;

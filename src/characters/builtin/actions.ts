@@ -1,6 +1,6 @@
 import { cheekKissDurationMs } from '../../cheekKissMotion';
-import { exitMs } from '../../exitMotion';
 import { headStackDurationMs } from '../../headStackMotion';
+import { exitMs } from '../../sceneTiming';
 import type { ActionRegistration, Handoff, Trigger } from '../types';
 import { BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER } from './catalog';
 

@@ -4,7 +4,7 @@ import {
 } from './bearScene';
 import { bell, clamp, mix, oval, scene, smoothStep } from './drawUtils';
 import type { Pt, EarSpec, ShowHeadData, MouthSpec, TongueSpec } from './entranceShowData';
-import { workTransitionMs } from './teamMotion';
+import { workTransitionMs, workFramePeriodMs } from './teamMotion';
 
 export function segmentsToHeadPaths(segments: readonly (readonly number[])[]): {
   outline: Path2D;
@@ -1085,14 +1085,86 @@ function drawSlidingPaws(
 // 开盖收手后短暂停在第 0 帧，再按两个原 GIF 各自的延时播放。
 const readyMs = WORK_TRANSITION_MS - 33;
 
+interface GuestStrip {
+  readonly context: CanvasRenderingContext2D;
+  readonly transform: DOMMatrix;
+  readonly guest: Character;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  filled: number;
+  frame: number;
+}
+
+const maxGuestPixels = 2 * 1024 * 1024; // up to 8 MiB of RGBA pixels across all four poses
+let guestStrip: GuestStrip | undefined;
+
+export function releaseGuestStrip(): void {
+  if (!guestStrip) return;
+  guestStrip.context.canvas.width = 0;
+  guestStrip = undefined;
+}
+
+function workIndex(character: Character, ms: number): number {
+  return Math.floor(Math.max(0, ms - WORK_TRANSITION_MS) / workFramePeriodMs(character)) % WORK_EXACT_FRAMES.length;
+}
+
+// Borrow the blank scene on each pose's first visit. Moving the origin to a
+// smaller canvas changes WebKit's antialiasing. The work artwork is in local
+// positive coordinates, so keep only the region from its origin to the corner.
+export function prepareWorkGuest(ctx: CanvasRenderingContext2D, guest: Character, ms: number): GuestStrip | undefined {
+  if (ms < readyMs || ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over') return;
+  const t = ctx.getTransform();
+  if (t.b || t.c || t.a <= 0 || t.d <= 0) return;
+  const x = Math.max(0, Math.floor(t.e + t.a * WORK_ORIGIN_X) - 2);
+  const y = Math.max(0, Math.floor(t.f + t.d * WORK_ORIGIN_Y) - 2);
+  const width = ctx.canvas.width - x;
+  const height = ctx.canvas.height - y;
+  let strip = guestStrip;
+  const prev = strip?.transform;
+  if (!strip || !prev || strip.guest !== guest || strip.width !== width || strip.height !== height ||
+      prev.a !== t.a || prev.d !== t.d || prev.e !== t.e || prev.f !== t.f) {
+    releaseGuestStrip();
+    if (width <= 0 || height <= 0 || width * height * WORK_EXACT_FRAMES.length > maxGuestPixels) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = width * WORK_EXACT_FRAMES.length;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    strip = { context, transform: t, guest, x, y, width, height, filled: 0, frame: 0 };
+    guestStrip = strip;
+  }
+  const i = workIndex(guest, ms);
+  strip.frame = i;
+  if (!(strip.filled & (1 << i))) {
+    ctx.save();
+    ctx.transform(workToScene.a, 0, 0, workToScene.d, workToScene.e, workToScene.f);
+    drawExactMirroredWorkFrame(ctx, guest, i);
+    ctx.resetTransform();
+    strip.context.drawImage(ctx.canvas, x, y, width, height, i * width, 0, width, height);
+    ctx.clearRect(x, y, width, height);
+    ctx.restore();
+    strip.filled |= 1 << i;
+  }
+  return strip;
+}
+
+export function paintWorkGuest(ctx: CanvasRenderingContext2D, strip: GuestStrip): void {
+  const { x, y, width, height, frame } = strip;
+  ctx.save();
+  ctx.resetTransform();
+  ctx.drawImage(strip.context.canvas, frame * width, 0, width, height, x, y, width, height);
+  ctx.restore();
+}
+
 export function drawEmergerMirroredWork(
   ctx: CanvasRenderingContext2D, character: Character, show: ShowHeadData, gifToScene: DOMMatrix, ms: number,
 ): void {
   ctx.save();
   ctx.transform(workToScene.a, 0, 0, workToScene.d, workToScene.e, workToScene.f);
   if (ms >= readyMs) {
-    const period = character === '布布' ? 70 : 80;
-    drawExactMirroredWorkFrame(ctx, character, Math.floor(Math.max(0, ms - WORK_TRANSITION_MS) / period));
+    drawExactMirroredWorkFrame(ctx, character, workIndex(character, ms));
     ctx.restore();
     return;
   }

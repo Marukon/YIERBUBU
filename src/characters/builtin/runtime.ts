@@ -69,6 +69,11 @@ export function createBuiltinPackRuntime(): PackRuntime {
     return memberId === BUILTIN_MEMBER_BUBU ? COOL_DEVICE_THEME : WARM_DEVICE_THEME;
   }
 
+  function releaseLayers(keepKeyboard = false): void {
+    artwork?.releaseGuestStrip();
+    releaseInteractionLayers(keepKeyboard);
+  }
+
   function transitionHoldUntil(transition: MemberTransitionFrame): number {
     const art = artwork;
     if (!art) return 0;
@@ -138,6 +143,7 @@ export function createBuiltinPackRuntime(): PackRuntime {
         typingOffset: frame.typingOffset,
         active: liveActive,
         blend: liveBlend,
+        cleanFrame: frame.cleanFrame,
       });
       return [];
     }
@@ -236,11 +242,9 @@ export function createBuiltinPackRuntime(): PackRuntime {
     deviceThemeFor,
     drawMember,
     transitionHoldUntil,
-    releaseLayers(keepKeyboard = false) {
-      releaseInteractionLayers(keepKeyboard);
-    },
+    releaseLayers,
     dispose() {
-      releaseInteractionLayers(false);
+      releaseLayers();
     },
   };
 }

@@ -1,6 +1,5 @@
 import type { Character } from './bearScene';
-import { highFiveMs, reviewMs } from './entranceMotion';
-import { exitMs } from './exitMotion';
+import { exitMs, highFiveMs, reviewMs } from './sceneTiming';
 
 export type TeamPhase = 'entering' | 'working' | 'reviewing' | 'highFive' | 'exiting' | 'abortShow';
 

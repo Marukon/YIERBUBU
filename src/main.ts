@@ -842,7 +842,7 @@ async function startBearScene(
     }
     if (teamSession && teamSnapshot) {
       fishingFrameVisible = false;
-      hitRegions = runtimeHost.draw(ctx, buildFrame({ collaboration: teamSnapshot }));
+      hitRegions = runtimeHost.draw(ctx, buildFrame({ collaboration: teamSnapshot, cleanFrame: true }));
       holdUntil = teamSnapshot.holdUntil;
       return;
     }
@@ -950,6 +950,8 @@ async function startBearScene(
   function endTeam(now = performance.now()): void {
     if (!teamSession) return;
     teamSession = null;
+    // Hiding or switching the pet can skip the animated exit.
+    runtimeHost.releaseLayers(false);
     teamDescription = '';
     pendingAiAfterTeam = null;
     idle.lastActivityAt = now;

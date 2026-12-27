@@ -1,8 +1,10 @@
 import type { WornHeadphones } from './accessories';
-import type { Character, Workstation } from './bearScene';
+import { releaseInteractionLayers, type Character, type Workstation } from './bearScene';
 import { drawHighFive } from './entranceHighFive';
+import { guestZoomStartMs, teamZoomTime } from './entranceMotion';
+import { releaseGuestStrip, WORK_CAMERA_SETTLE_MS } from './entranceWork';
 import { exitHoldUntil } from './exit';
-import { abortShowMs, showEndMs, type TeamSnapshot } from './teamMotion';
+import { abortShowMs, guestExitMs, showEndMs, type TeamSnapshot } from './teamMotion';
 import {
   buildHostShrunkSceneTyping, drawAbortShowPhase, drawGuestExit, drawPairWorkFrame, drawShowPhase,
   settlePhaseMs, showHoldUntil, type HostLiveInput,
@@ -17,15 +19,21 @@ export function drawTeamScene(
   liveInput?: HostLiveInput,
 ): void {
   const { guest } = snapshot;
+  // Only the live scene owns work layers. A stop can skip the high five.
+  if (liveInput?.cleanFrame && (snapshot.phase === 'highFive' || snapshot.phase === 'exiting')) {
+    releaseGuestStrip();
+    releaseInteractionLayers();
+  }
   switch (snapshot.phase) {
     case 'entering': {
       if (snapshot.elapsedMs < showEndMs) {
         drawShowPhase(ctx, snapshot.elapsedMs, host, guest, workstation, worn);
         return;
       }
+      const afterShow = snapshot.elapsedMs - showEndMs;
       drawPairWorkFrame(
         ctx,
-        snapshot.elapsedMs - showEndMs,
+        liveInput?.cleanFrame ? teamZoomTime(afterShow, WORK_CAMERA_SETTLE_MS) : afterShow,
         host,
         guest,
         workstation,
@@ -74,7 +82,11 @@ export function drawTeamScene(
       return;
     }
     case 'exiting': {
-      drawGuestExit(ctx, host, guest, workstation, snapshot.phaseElapsedMs, worn, liveInput);
+      const t = snapshot.phaseElapsedMs;
+      const sample = liveInput?.cleanFrame && t > guestZoomStartMs
+        ? guestZoomStartMs + teamZoomTime(t - guestZoomStartMs, guestExitMs - guestZoomStartMs)
+        : t;
+      drawGuestExit(ctx, host, guest, workstation, sample, worn, liveInput);
       return;
     }
     case 'abortShow': {

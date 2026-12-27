@@ -1082,12 +1082,13 @@ export interface Workstation {
 
 export function drawWorkstation(
   ctx: CanvasRenderingContext2D, { pressDepths, mouse, mouseButtons, devicesFacePet, keyboardLayout }: Workstation,
-  character: Character, opacity = 1,
+  character: Character, opacity = 1, prepared?: ReturnType<typeof beginKeyboard>,
 ): void {
   if (opacity === 0) return;
   ctx.save();
   ctx.globalAlpha *= opacity;
-  drawKeyboard(ctx, pressDepths, character, devicesFacePet, keyboardLayout);
+  if (prepared) finishKeyboard(ctx, prepared);
+  else drawKeyboard(ctx, pressDepths, character, devicesFacePet, keyboardLayout);
   drawMouse(ctx, mouse, character === '一二', devicesFacePet, mouseButtons);
   ctx.restore();
 }
@@ -1189,11 +1190,17 @@ function stationaryProps(
 const torsoOverlap = 20;
 const backgroundBottom = (x: number): number => Math.max(keyboardBackY(x) + torsoOverlap, deskBackY(x));
 
+export function prepareDeskKeyboard(
+  ctx: CanvasRenderingContext2D, desk: Workstation, character: Character, paired: boolean,
+): ReturnType<typeof beginKeyboard> {
+  return beginKeyboard(ctx, desk.pressDepths, character, desk.devicesFacePet, desk.keyboardLayout, backgroundBottom, paired);
+}
+
 export function drawBearScene(
   ctx: CanvasRenderingContext2D, leftMotion: PawMotion | null, rightMotion: PawMotion | null,
   workstation: Workstation, character: Character, facing: Facing, rub: HeadRubMotion,
   sweat: SweatMotion | null, chair?: ChairMotion, workstationOpacity = 1, deskIdle?: BearIdlePose | null,
-  characterOnly = false, gazeOffset?: Point, typingOffset?: Point, cleanFrame = false,
+  characterOnly = false, gazeOffset?: Point, typingOffset?: Point, cleanFrame: boolean | 'paired' = false,
   headphones: WornHeadphones = null, music?: MusicPose,
 ): HeadHitArea {
   const rhythm = music?.amount ?? 0;
@@ -1286,11 +1293,11 @@ export function drawBearScene(
   // Only the live scene starts from a blank canvas. Transitions and previews
   // can already contain background art, so they preserve the usual paint order.
   const plainDesk = cleanFrame && !characterOnly && workstationOpacity === 1 && !chair && !deskIdle;
-  const strip = plainDesk && interactive && !mouseReach && (!typingShiftX || cached)
+  const strip = plainDesk && cleanFrame !== 'paired' && interactive && !mouseReach && (!typingShiftX || cached)
     && !buttons?.left && !buttons?.right && !buttons?.middle
     ? stationaryProps(ctx, character, chairShiftX, workstation) : undefined;
   const earlyKeys = plainDesk
-    ? beginKeyboard(ctx, workstation.pressDepths, character, workstation.devicesFacePet, workstation.keyboardLayout, backgroundBottom)
+    ? prepareDeskKeyboard(ctx, workstation, character, cleanFrame === 'paired')
     : undefined;
   if (strip) {
     const { bitmap, chairX, chairY, mouseWidth } = strip;

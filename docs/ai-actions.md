@@ -13,10 +13,12 @@
 | `teamReview` | 协作中首次测试（对齐到右侧 `work#0` 帧后托腮思考，结束后平滑回到右侧继续打字） | 交回原事件 |
 | `teamHighFive` | 协作正常收尾（双方转身击掌出 `YES`，随后右侧同伴蹬桌退场拉回单人） | 按本轮结束设置处理，默认不播放 |
 
-双人协作由 [src/teamMotion.ts](../src/teamMotion.ts) 与 [src/teamScene.ts](../src/teamScene.ts) 驱动：
+双人协作由 [src/teamMotion.ts](../src/teamMotion.ts)、[src/teamScene.ts](../src/teamScene.ts) 与内置角色运行时的 [src/characters/builtin/collaboration.ts](../src/characters/builtin/collaboration.ts) 按成员能力管理：
+- 双人协作动画受「使用当前角色的动作」与「合并多会话提醒」共同控制：关闭角色动作时仅保留多会话信息汇总，不触发双人动画，已在运行的双人协作画面也会立即停止。
 - `teamCode` 启动后先从当前单人坐姿平滑切入探头钻出与右工位开盖，随后持续循环右侧打字直至 `teamHighFive` 或中断；期间用户本地键鼠输入不会打断协作，左侧角色实时响应本地操作。
-- 协作期间收到权限审批（`attention` / `pending`）时**不赶走右侧同伴**：气泡照常提醒「等你确认」，左侧主机在双人画面内直接举爪提醒（`aiRaise`），确认后继续协作并可正常触发 `teamHighFive`。
-- 收到失败、取消、静默过期或关闭协作开关（`pet-ai-team-stop`）时，右侧同伴播放蹬桌退场回到单人，若同时有待播的单人失败动作则在退场后自动衔接；`teamReview` 仅因冷却跳过时不会误停正在运行的 `teamCode`。
+- 协作期间收到权限审批（`attention` / `pending`）时遵循「等待确认」设置优先级：默认 `自动 · 提醒`（`aiRaise`）由左侧主机在双人画面内直接举爪提醒、不赶走右侧同伴，确认后继续协作并可正常触发 `teamHighFive`；设为「不播放」时仅保留气泡/角标提醒、不触发举爪；手选其他动作（如喝热茶）且当前可播放时切回单人执行所选动作，与当前配饰等状态冲突时跳过动作并保持双人画面。
+- 击掌收尾或同伴退场期间收到的验收结果与审批动作会暂存，待同伴退场完成后自动衔接单人动作。
+- 收到失败、取消、静默过期或关闭「合并多会话提醒」开关（`pet-ai-team-stop`）时，右侧同伴播放蹬桌退场回到单人；`teamReview` 仅因冷却跳过时不会误停正在运行的 `teamCode`。
 - 戴耳机（AirPods Max / 北海小熊 / EarPods）状态下可直接触发并全程保持佩戴。
 
 ## 接入一个动作

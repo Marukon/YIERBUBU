@@ -23,6 +23,13 @@ const resultLabels: Partial<Record<Kind, string>> = {
   passed: '验收通过', checkfailed: '验收未通过', runfailed: '本轮失败', toolfailed: '执行出错',
 };
 
+// Preserve the selected action ID for listeners and identify approvals without temporal guesses.
+export class AiReactionEvent extends CustomEvent<string> {
+  constructor(readonly kind: Kind, action: string) {
+    super(resultLabels[kind] ? 'pet-ai-result' : 'pet-ai-action', { detail: action });
+  }
+}
+
 function actionFor(preferences: AiPreferences, kind: Kind) {
   if (!preferences.reactions || kind === 'join' || kind === 'leave' || kind === 'resume' || kind === 'cancel') return;
   const choice = preferences.actions?.[kind === 'checkfailed' || kind === 'runfailed' || kind === 'toolfailed' ? 'failed' : kind];
@@ -111,8 +118,7 @@ export class AiReminders {
     this.reaction = { tool, kind };
     // Send the action with the result so the player can validate it before
     // replacing a paired pose. Reports do not reset the group of sessions.
-    const event = resultLabels[kind] ? 'pet-ai-result' : 'pet-ai-action';
-    this.canvas.dispatchEvent(new CustomEvent(event, { detail: action }));
+    this.canvas.dispatchEvent(new AiReactionEvent(kind, action));
   }
 
   /** 每次只保留一个计时器，用户输入结束后按最新状态恢复动作。 */
@@ -182,9 +188,14 @@ export class AiReminders {
     // leaves the bridge, and no UI event ever grants permission.
     // Verification reports are independent of the current group of sessions.
     const report = notice && resultLabels[notice.kind];
-    const allowSingle = Boolean(report) || this.canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
+    const reactionsEnabled = (preferences.codex || preferences.claude) && preferences.reactions;
+    const teamEnabled = preferences.team && reactionsEnabled;
+    const allowSingle = (Boolean(report) && teamEnabled) || this.canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
       cancelable: true,
-      detail: { enabled: preferences.team, active, workers, pending, kind: notice?.kind },
+      detail: {
+        enabled: teamEnabled, reactionsEnabled,
+        active, workers, pending, kind: notice?.kind,
+      },
     }));
 
     const now = performance.now();

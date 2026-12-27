@@ -1,10 +1,11 @@
-import { BUILTIN_TIMINGS } from './characters/builtin/actions';
+const teamCooldownMs = 3 * 60_000;
 
 export type TeamAction = 'teamCode' | 'teamReview' | 'teamHighFive';
 
 /** Aggregate counts only. A worker leaving is never a parent turn ending. */
 interface GroupUpdate {
   enabled: boolean;
+  reactionsEnabled?: boolean;
   active: number;
   workers: number;
   pending: number;
@@ -59,7 +60,7 @@ export class TeamSequence {
 export function watchTeam(canvas: HTMLCanvasElement) {
   const group = new TeamSequence();
   const lastPlayed: Partial<Record<TeamAction, number>> = {};
-  canvas.addEventListener('pet-ai-group', event => {
+  function onGroup(event: Event) {
     const update = (event as CustomEvent<GroupUpdate>).detail;
     if (!update) return;
     const now = performance.now();
@@ -70,7 +71,7 @@ export function watchTeam(canvas: HTMLCanvasElement) {
       // A cancelled or interrupted group must not play a normal sign-off.
       event.preventDefault();
     } else if (action) {
-      if (now - (lastPlayed[action] ?? -Infinity) >= BUILTIN_TIMINGS.shortIdleCooldownMs) {
+      if (now - (lastPlayed[action] ?? -Infinity) >= teamCooldownMs) {
         // A player claims the phase only after it actually starts. A missing
         // animation must leave the user's single action and reminders intact.
         const request = new CustomEvent('pet-ai-team-action', { detail: action, cancelable: true });
@@ -85,15 +86,15 @@ export function watchTeam(canvas: HTMLCanvasElement) {
     }
     // Only stop an active team session on real termination or an unaccepted phase.
     // A teamReview skipped solely due to cooldown must not terminate an active teamCode.
-    // Approval prompts emit reason='approval' so persistent team scenes can raise a paw in place.
     const hardStop = action === 'skip'
       || (Boolean(action) && !(cooledDown && action === 'teamReview'))
       || !update.enabled || interrupted || Boolean(update.kind && !update.active);
-    const approval = Boolean(update.pending || update.kind === 'attention');
-    if (hardStop || approval) {
+    if (hardStop) {
       canvas.dispatchEvent(new CustomEvent('pet-ai-team-stop', {
-        detail: { reason: hardStop ? 'stop' : 'approval' },
+        detail: { reason: update.reactionsEnabled === false ? 'disabled' : 'stop' },
       }));
     }
-  });
+  }
+  canvas.addEventListener('pet-ai-group', onGroup);
+  return () => canvas.removeEventListener('pet-ai-group', onGroup);
 }

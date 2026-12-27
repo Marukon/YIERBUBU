@@ -173,7 +173,8 @@ for (const off of ['cheekRub', 'stretch', 'headStack', 'makeup', 'fishing', 'sle
   assert.equal(hp.phase, 'wearing');
 }
 
-// 6. Manual menu action take-off (e.g. manual makeup) is NOT cancelled by cancelAutoPending
+// 6. Manual menu action take-off (e.g. manual makeup) is NOT cancelled by cancelAutoPending,
+//    while cancelPendingIdle cancels superseded manual idle or restReminder take-offs (not switch/exit).
 {
   const hp = new HeadphoneController();
   hp.setDesired(true, 0, false);
@@ -187,6 +188,27 @@ for (const off of ['cheekRub', 'stretch', 'headStack', 'makeup', 'fishing', 'sle
   const done = hp.advance(3000 + HEADPHONE_TAKE_OFF_MS + 2);
   assert.deepEqual(done.readyAction, { kind: 'idle', idleKind: 'makeup', manual: true });
   assert.equal(hp.advance(5000).readyAction, null);
+
+  hp.onBlockerFinished(5100, false);
+  hp.advance(5100 + HEADPHONE_PUT_ON_MS);
+  assert.equal(hp.phase, 'wearing');
+
+  // Rest reminder take-off resists auto-cancel on input, but reverses cleanly when superseded by a compatible menu action.
+  assert.equal(hp.requestTakeOffFor({ kind: 'restReminder' }, 8000), true);
+  hp.advance(8000 + HEADPHONE_TAKE_OFF_MS * 0.5);
+  assert.equal(hp.cancelAutoPending(8000 + HEADPHONE_TAKE_OFF_MS * 0.5), false);
+  assert.equal(hp.phase, 'takingOff');
+  hp.cancelPendingIdle(8000 + HEADPHONE_TAKE_OFF_MS * 0.5);
+  assert.equal(hp.pending, null);
+  assert.equal(hp.phase, 'puttingOn');
+  hp.advance(8000 + HEADPHONE_TAKE_OFF_MS * 0.5 + HEADPHONE_PUT_ON_MS);
+  assert.equal(hp.phase, 'wearing');
+
+  // Character switch and exit take-offs cannot be cancelled by cancelPendingIdle.
+  assert.equal(hp.requestTakeOffFor({ kind: 'characterSwitch' }, 11000), true);
+  hp.cancelPendingIdle(11200);
+  assert.deepEqual(hp.pending, { kind: 'characterSwitch' });
+  assert.equal(hp.phase, 'takingOff');
 }
 
 // 7. Character switch and Exit take-off handoff

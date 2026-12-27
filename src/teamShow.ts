@@ -52,10 +52,6 @@ export interface HostLiveInput {
   readonly blend: number;
 }
 
-export function partnerOf(character: Character): Character {
-  return character === '一二' ? '布布' : '一二';
-}
-
 function frameIndexAt(showMs: number): number {
   const t = clamp(showMs, 0, showPhaseMs - 1);
   if (t < firstShowFrameMs) return 0;

@@ -5,10 +5,8 @@ import { exitHoldUntil } from './exit';
 import { abortShowMs, showEndMs, type TeamSnapshot } from './teamMotion';
 import {
   buildHostShrunkSceneTyping, drawAbortShowPhase, drawGuestExit, drawPairWorkFrame, drawShowPhase,
-  partnerOf, settlePhaseMs, showHoldUntil, type HostLiveInput,
+  settlePhaseMs, showHoldUntil, type HostLiveInput,
 } from './teamShow';
-
-export { partnerOf };
 
 export function drawTeamScene(
   ctx: CanvasRenderingContext2D,
@@ -18,7 +16,7 @@ export function drawTeamScene(
   worn: WornHeadphones = null,
   liveInput?: HostLiveInput,
 ): void {
-  const guest = partnerOf(host);
+  const { guest } = snapshot;
   switch (snapshot.phase) {
     case 'entering': {
       if (snapshot.elapsedMs < showEndMs) {

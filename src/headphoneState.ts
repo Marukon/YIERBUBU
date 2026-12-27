@@ -140,9 +140,9 @@ export class HeadphoneController {
     return true;
   }
 
-  // A new menu selection can also supersede a previous manual action.
+  // A new menu selection can also supersede a previous manual action or rest reminder take-off.
   cancelPendingIdle(now: number): void {
-    if (this.pending?.kind !== 'idle') return;
+    if (this.pending?.kind !== 'idle' && this.pending?.kind !== 'restReminder') return;
     // Only sample the transition once we know the pending action may be discarded.
     this.pending = null;
     this.pausedForBlocker = false;

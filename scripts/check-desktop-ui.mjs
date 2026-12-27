@@ -162,7 +162,7 @@ function assert(cond, msg) {
 
 // Exercise the production index entry point. Only the desktop IPC, clock and
 // pointer capture are simulated. Observe the actual canvas, never call the runtime.
-function installPetMock(pack, mac = false) {
+function installPetMock(pack, mac = false, testCollaboration = false) {
   const handlers = {};
   const realDelay = window.setTimeout.bind(window);
   let warm;
@@ -177,7 +177,7 @@ function installPetMock(pack, mac = false) {
     accessories: pack ? {
       [packId + ':leaf:hat']: { enabled: true, variant: 'red' },
       [packId + ':bud:hat']: { enabled: true, variant: 'blue' },
-    } : { 'builtin:airpodsMax': { enabled: true } },
+    } : { 'builtin:airpodsMax': { enabled: true, model: testCollaboration ? 'earPods' : undefined } },
   };
   const selection = memberId => ({ packId, memberId });
   const emit = (name, payload) => handlers[name]({ payload });
@@ -334,7 +334,118 @@ function installPetMock(pack, mac = false) {
         }
         return false;
       };
-      // A compatible action can start while putting on headphones. Its timer must survive.
+      if (testCollaboration) {
+        // Start during each member's EarPods transition. The entire protected timeline must
+        // remain visible after the last put-on frame, including its first and last beats.
+        const duringPutOn = (id, name, duration, member) => {
+          check(label().includes('戴上耳机'), 'Expected EarPods transition before ' + id);
+          emit('pet-interact', 'tea');
+          emit('pet-interact', id);
+          for (let i = 0; i < 350 && label().includes('戴上耳机'); i++) tick(10);
+          check(label().includes(name), 'Missing first frame for ' + id + ': ' + label());
+          tick(duration - 30);
+          check(label().includes(name), 'Headphone transition consumed part of ' + id);
+          tick(60);
+          wearing(member);
+        };
+        tick(3100);
+        duringPutOn('cheekKiss', '亲亲', 4410, '一二');
+        // Superseding an EarPods take-off reverses back to wearing before starting the protected clock.
+        emit('pet-interact', 'stretch');
+        tick(1500);
+        check(label().includes('摘下耳机'), 'Expected EarPods take-off before cheekKiss reversal');
+        emit('pet-interact', 'cheekKiss');
+        check(label().includes('戴上耳机'), 'Compatible cheekKiss did not reverse EarPods take-off: ' + label());
+        for (let i = 0; i < 200 && label().includes('戴上耳机'); i++) tick(10);
+        check(label().includes('亲亲'), 'Missing first frame for cheekKiss after reversal: ' + label());
+        tick(4410 - 30);
+        check(label().includes('亲亲'), 'Reversed EarPods transition consumed part of cheekKiss');
+        tick(60);
+        wearing('一二');
+        await switchTo('bubu');
+        tick(8300);
+        await settle();
+        duringPutOn('nuzzle', '贴贴', 4500, '布布');
+
+        let revision = 0;
+        const send = (kind, reactions, active, attention = 'none', codex = true) => emit('pet-ai-status', {
+          revision: ++revision,
+          preferences: { codex, claude: false, team: true, reactions, actions: { attention } },
+          codex: { active, pending: Number(kind === 'attention') }, claude: { active: 0, pending: 0 },
+          notice: kind ? { tool: 'codex', kind } : null,
+        });
+        const advanceTeamCooldown = () => {
+          for (let i = 0; i < 2; i++) {
+            tick(95000);
+            emit('pet-input', { kind: 'activity' });
+          }
+        };
+        const reminder = document.querySelector('#ai-announcement');
+        send('start', false, 2);
+        check(reminder.textContent.includes('2 个会话'), 'Disabled motion lost group reminders');
+        send('testing', false, 2);
+        tick(5300);
+        wearing('布布');
+        send(null, false, 0);
+        send('start', true, 2);
+        tick(5300);
+        check(label().includes('布布正在和伙伴协作打字'), 'Missing Bubu collaboration');
+        send(null, false, 2);
+        wearing('布布');
+        send('testing', false, 2);
+        tick(3000);
+        wearing('布布');
+        send(null, false, 0);
+        // Turning off all AI tools mid-collaboration while reactions stays checked also stops immediately.
+        advanceTeamCooldown();
+        send('start', true, 2);
+        tick(5300);
+        check(label().includes('布布正在和伙伴协作打字'), 'Second Bubu collaboration did not start');
+        send(null, true, 0, 'none', false);
+        wearing('布布');
+        advanceTeamCooldown();
+        send('start', true, 2);
+        tick(5300);
+        send('attention', true, 2);
+        requestAction('aiType');
+        check(label().includes('协作打字'), 'Silent approval consumed an unrelated action');
+        send('attention', true, 2, 'cheekRub');
+        check(label().includes('协作打字'), 'Incompatible approval replaced a wearing pair');
+        send('attention', true, 2, 'aiRaise');
+        tick(400);
+        check(label().includes('举爪提醒'), 'Default aiRaise did not raise paw in-place on Bubu: ' + label());
+        send('resume', true, 2, 'aiRaise');
+        tick(400);
+        check(label().includes('协作打字'), 'Partner left after in-place aiRaise resolved: ' + label());
+        send('attention', true, 2, 'tea');
+        tick(400);
+        check(label().includes('喝热茶'), 'Custom approval ignored: ' + label());
+        send('resume', true, 2);
+        tick(1000);
+        wearing('布布');
+        send(null, true, 0);
+        // An approval arriving during teamHighFive/exit waits for guest exit and resists routine aiType overwrites.
+        advanceTeamCooldown();
+        send('start', true, 2);
+        tick(5300);
+        send('end', true, 1);
+        send('end', true, 0);
+        send('attention', true, 1, 'tea');
+        requestAction('aiType');
+        tick(400);
+        check(label().includes('击掌庆祝'), 'Approval during finishing aborted high-five: ' + label());
+        tick(2000);
+        requestAction('aiType');
+        check(label().includes('蹬桌下班'), 'Guest exit truncated before handing off queued approval: ' + label());
+        tick(2500);
+        check(label().includes('喝热茶'), 'Queued custom approval lost or overwritten during guest exit: ' + label());
+        send('resume', true, 1, 'tea');
+        tick(1000);
+        wearing('布布');
+        return frames;
+      }
+
+      // A compatible menu action waits for the accessory to release the canvas.
       tick(3100);
       check(label().includes('戴上耳机'), 'Startup did not begin putting on headphones');
       requestAction('tea');
@@ -359,7 +470,7 @@ function installPetMock(pack, mac = false) {
       });
       canvas.removeEventListener('pet-ai-action', collectRequest);
       check(label().includes('喝热茶') && !requests.length, 'Approval interrupted a manual action');
-      tick(6000);
+      tick(7400);
       wearing('一二');
 
       const aiReactions = member => {
@@ -1020,20 +1131,17 @@ function installPetMock(pack, mac = false) {
       tick(2000);
       check(label().includes('协作打字'), 'teamReview did not return to teamCode typing: ' + label());
       // Approval prompt raises left host's paw in-place without kicking out the partner.
-      // A silent approval (actions.attention='none') must not leave a stale flag for later actions.
-      group(1, 1, 'attention', 1);
-      tick(100);
-      requestAction('aiType');
-      check(!label().includes('举爪提醒'), 'Stale approval flag triggered raise on unrelated action: ' + label());
-      group(1, 1, 'attention', 1);
-      requestAction('aiRaise');
+      preferences.reactions = preferences.team = true;
+      actions.attention = 'aiRaise';
+      notify(revision++, 'codex', 'attention', 1, 0);
       tick(400);
       check(label().includes('举爪提醒'), 'Approval did not raise left host paw in-place: ' + label());
-      canvas.dispatchEvent(new Event('pet-ai-stop'));
+      notify(revision++, 'codex', 'resume', 1, 0);
       tick(5200);
       check(label().includes('协作打字'), 'Partner did not remain after approval resolved: ' + label());
       group(1, 0, 'leave');
-      check(!group(0, 0, 'end'), 'Built-in teamHighFive did not claim normal sign-off while music played');
+      notify(revision++, 'codex', 'end', 0, 0);
+      check(phases.at(-1) === 'teamHighFive', 'Missing normal sign-off while music played');
       music(false);
       // Results can arrive before the aligned high-five frame.
       requestResult('aiCelebrate');
@@ -1472,6 +1580,27 @@ function installPetMock(pack, mac = false) {
     emit('pet-input', { kind: 'activity' });
     tick(48);
     check(!translated(13), 'Input did not stop idle');
+    // Names shared with builtins must retain external durations, transforms and input handling.
+    const aliases = pack.manifest.members[0].actions.filter(action => action.label === '同名动作');
+    check(aliases.length === 10, 'Missing external action aliases');
+    for (const [i, action] of aliases.entries()) {
+      emit('pet-interact', { actionId: action.id, version });
+      tick(48);
+      check(translated(40 + i), 'Lost external menu binding for ' + action.id);
+      emit('pet-input', { kind: 'activity' });
+      tick(48);
+      check(!translated(40 + i), 'Inherited builtin lock for ' + action.id);
+    }
+    let attempts = 0;
+    canvas.addEventListener('pet-ai-team-action', () => { attempts++; });
+    canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
+      detail: { enabled: true, active: 2, workers: 0, pending: 0, kind: 'start' }, cancelable: true,
+    }));
+    check(!attempts, 'External pack retained a team listener');
+    for (const detail of ['teamCode', 'teamReview', 'teamHighFive']) {
+      check(canvas.dispatchEvent(new CustomEvent('pet-ai-team-action', { detail, cancelable: true })),
+        'External pack claimed ' + detail);
+    }
     emit('pet-interact', { actionId: 'nod', version });
     tick(48);
     check(translated(19), 'Menu action missing');
@@ -1602,6 +1731,8 @@ async function checkPetHost(port, baseUrl) {
   });
   const pointer = gesture => ({ type: 'pointer', area: 'tip', gesture });
   manifest.members[0].actions = [
+    ...['nuzzle', 'cheekKiss', 'teamCode', 'teamReview', 'teamHighFive', 'aiThink', 'aiType', 'aiRaise', 'aiCelebrate', 'aiCrazy']
+      .map((id, i) => ({ ...action(id, { type: 'menu' }, 40 + i), label: '同名动作' })),
     action('enter', { type: 'entrance' }, 21, 400),
     action('leave', { type: 'exit' }, 31, 5000),
     action('sway', { type: 'idle', afterMs: 3000, loop: true }, 13),
@@ -2338,6 +2469,11 @@ async function runTests(port, baseUrl) {
     results.push('desktop-pet-menu-dynamic-and-scaled');
   });
 
+  await withPage(port, 600, 550, '(' + installPetMock.toString() + ')(null,false,true)', async ({ goto, evalJson }) => {
+    await goto(baseUrl + '/index.html');
+    await evalJson('return window.runPetChecks()');
+  });
+  results.push('desktop-collaboration-preferences-and-timing');
   await checkPetHost(port, baseUrl);
   results.push('desktop-main-vector-lifecycle');
   for (const mac of [false, true]) {

@@ -3,6 +3,7 @@ import {
   type Character, type HeadHitArea, type PawMotion, type Workstation,
 } from '../../bearScene';
 import { aiAnimations, registerAiAnimations } from '../../aiMotion';
+import { startBuiltinCollaboration, type BuiltinCollaborationPose } from './collaboration';
 import { builtinAiAnimations } from '../../aiVectorActions';
 import { smoothStep } from '../../drawUtils';
 import { BEIHAI_BEAR_MODEL_ID, EARPODS_MODEL_ID, resolveAirPodsMaxColor, resolveBeihaiBearColor, type WornHeadphones } from '../../accessories';
@@ -37,10 +38,6 @@ export function preloadBuiltinArtwork(): Promise<void> {
   });
 }
 
-export function teamSceneHoldUntil(...args: Parameters<Artwork['teamSceneHoldUntil']>): number {
-  return artwork?.teamSceneHoldUntil(...args) ?? 0;
-}
-
 const fishingCycleStartMs = fishingEnterMs * fishingHandoff;
 const fishingEntryOffsetMs = 62;
 
@@ -64,8 +61,8 @@ function headHitAreaToRegions(area: HeadHitArea | null | undefined): readonly Hi
 export function createBuiltinPackRuntime(): PackRuntime {
   const instanceId = allocateRuntimeInstanceId();
   const members: readonly [MemberInfo, MemberInfo] = [
-    { id: BUILTIN_MEMBER_YIER, name: '一二', actions: BUILTIN_YIER_ACTIONS },
-    { id: BUILTIN_MEMBER_BUBU, name: '布布', actions: BUILTIN_BUBU_ACTIONS },
+    { id: BUILTIN_MEMBER_YIER, name: '一二', actions: BUILTIN_YIER_ACTIONS, collaboration: true },
+    { id: BUILTIN_MEMBER_BUBU, name: '布布', actions: BUILTIN_BUBU_ACTIONS, collaboration: true },
   ];
 
   function deviceThemeFor(memberId: string): DeviceTheme {
@@ -130,16 +127,17 @@ export function createBuiltinPackRuntime(): PackRuntime {
     }
 
     // 2.5 Paired AI collaboration scene (teamCode / teamReview / teamHighFive / guestExit)
-    if (frame.team) {
-      if (!art) return loadingFrame();
-      art.drawTeamScene(ctx, frame.team.snapshot, character, workstation, worn, {
+    if (frame.collaboration) {
+      if (!art) return loadingFrame(worn);
+      const { snapshot, liveActive, liveBlend } = frame.collaboration.pose as BuiltinCollaborationPose;
+      art.drawTeamScene(ctx, snapshot, character, workstation, worn, {
         leftPaw,
         rightPaw,
         headRub: frame.headRub,
         gazeOffset: frame.gazeOffset,
         typingOffset: frame.typingOffset,
-        active: frame.team.liveActive,
-        blend: frame.team.liveBlend,
+        active: liveActive,
+        blend: liveBlend,
       });
       return [];
     }
@@ -231,6 +229,10 @@ export function createBuiltinPackRuntime(): PackRuntime {
     instanceId,
     members,
     handoffs: BUILTIN_HANDOFFS,
+    startCollaboration(memberId, actionId, now) {
+      return startBuiltinCollaboration(memberId, actionId, now,
+        (pose, start) => artwork?.teamSceneHoldUntil(pose, start) ?? 0);
+    },
     deviceThemeFor,
     drawMember,
     transitionHoldUntil,

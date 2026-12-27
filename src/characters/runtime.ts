@@ -94,6 +94,16 @@ export class CharacterRuntimeHost {
     return this.activeRuntime.deviceThemeFor(this.activeMemberId);
   }
 
+  get canCollaborate(): boolean {
+    return Boolean(this.activeRuntime.startCollaboration && this.member.collaboration);
+  }
+
+  startCollaboration(actionId: string, now: number) {
+    return this.canCollaborate
+      ? this.activeRuntime.startCollaboration!(this.activeMemberId, actionId, now)
+      : undefined;
+  }
+
   findMember(memberId: string): MemberInfo | undefined {
     return this.activeRuntime.members.find((m) => m.id === memberId);
   }

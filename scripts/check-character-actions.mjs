@@ -641,11 +641,102 @@ for (const kind of ['failed', 'cancel', undefined, 'command']) {
   send(2);
   assert.equal(pose, 'teamReview');
   send(2, 'attention', { pending: 1 });
-  assert.equal(pose, undefined);
+  assert.equal(pose, 'teamReview', 'Approval is handled by the selected reaction, not a group stop');
   send(1, 'cancel');
+  assert.equal(pose, undefined);
   assert.equal(send(0, 'end'), false);
   send(2, 'start', { enabled: false });
   assert.equal(send(0, 'end'), true);
+}
+
+// Rebinding the listener drops the previous member's cooldown and in-flight group.
+{
+  const canvas = new EventTarget();
+  const accepted = [];
+  canvas.addEventListener('pet-ai-team-action', event => {
+    accepted.push(event.detail);
+    event.preventDefault();
+  });
+  const send = kind => canvas.dispatchEvent(new CustomEvent('pet-ai-group', {
+    detail: groupUpdate(2, kind), cancelable: true,
+  }));
+  const detach = watchTeam(canvas);
+  assert.equal(send('start'), false);
+  detach();
+  assert.equal(send('testing'), true);
+  const detachNext = watchTeam(canvas);
+  assert.equal(send('start'), false);
+  assert.deepEqual(accepted, ['teamCode', 'teamCode']);
+  detachNext();
+}
+
+// Pack-owned playback only claims registered members and supported requests.
+{
+  const { startBuiltinCollaboration } = await loadTsModule('src/characters/builtin/collaboration.ts');
+  const start = (member, id = 'teamCode') =>
+    startBuiltinCollaboration(member, id, 100, (pose, at) => at + pose.elapsedMs + 50);
+  assert.equal(start('unknown'), undefined);
+  assert.equal(start('一二'), undefined);
+  assert.equal(start('yier', 'teamReview'), undefined);
+  assert.equal(start('bubu', 'unknown'), undefined);
+  const yier = start('yier');
+  const bubu = start('bubu');
+  assert.equal(yier.advance(200, false, 0).holdUntil, 250);
+  assert.equal(yier.advance(220, true, 220).pose.snapshot.guest, '布布');
+  assert(yier.advance(240, false, 220).pose.liveBlend > 0);
+  assert.equal(bubu.advance(240, false, 0).pose.liveBlend, 0);
+  assert.equal(yier.request('tea', 250), false);
+  assert.equal(yier.request('teamCode', 260), false);
+  assert.equal(yier.request('teamHighFive', 5170), true);
+  assert.equal(bubu.request('teamHighFive', 5170), true);
+  // Guest Bubu meets on work frame 1 (70 ms), guest Yier on frame 2 (160 ms).
+  assert.equal(yier.advance(5240, false, 0).pose.snapshot.phase, 'highFive');
+  assert.equal(bubu.advance(5240, false, 0).pose.snapshot.phase, 'working');
+  assert.equal(bubu.advance(5330, false, 0).pose.snapshot.phase, 'highFive');
+  yier.stop(5340);
+  assert(yier.isStopping && !bubu.isStopping);
+  assert.equal(yier.advance(9000, false, 0), null);
+
+  // Per-member collaboration capability on CharacterRuntimeHost (zero, partial, full).
+  const zeroHost = new CharacterRuntimeHost(
+    makeMockRuntime('example.nocolab', [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }]),
+    'a',
+  );
+  assert.equal(zeroHost.canCollaborate, false);
+  assert.equal(zeroHost.startCollaboration('teamCode', 0), undefined);
+
+  const partialRuntime = {
+    ...makeMockRuntime('example.partialcolab', [
+      { id: 'a', name: 'A', collaboration: true },
+      { id: 'b', name: 'B' },
+    ]),
+    startCollaboration(memberId, actionId, startedAt) {
+      return actionId === 'teamCode' ? { memberId, actionId, startedAt } : undefined;
+    },
+  };
+  const partialHost = new CharacterRuntimeHost(partialRuntime, 'a');
+  assert.equal(partialHost.canCollaborate, true);
+  assert.deepEqual(partialHost.startCollaboration('teamCode', 120), {
+    memberId: 'a', actionId: 'teamCode', startedAt: 120,
+  });
+  assert.equal(partialHost.startCollaboration('teamReview', 120), undefined);
+  partialHost.selectMember('b');
+  assert.equal(partialHost.canCollaborate, false);
+  assert.equal(partialHost.startCollaboration('teamCode', 150), undefined);
+
+  const builtinCollabRuntime = {
+    ...makeMockRuntime(BUILTIN_PACK_ID, [
+      { id: BUILTIN_MEMBER_YIER, name: '一二', collaboration: true },
+      { id: BUILTIN_MEMBER_BUBU, name: '布布', collaboration: true },
+    ]),
+    startCollaboration: (member, id, at) => startBuiltinCollaboration(member, id, at, () => 0),
+  };
+  const builtinHost = new CharacterRuntimeHost(builtinCollabRuntime, BUILTIN_MEMBER_YIER);
+  assert.equal(builtinHost.canCollaborate, true);
+  assert.equal(builtinHost.startCollaboration('teamCode', 0).advance(10, false, 0).pose.snapshot.guest, '布布');
+  builtinHost.selectMember(BUILTIN_MEMBER_BUBU);
+  assert.equal(builtinHost.canCollaborate, true);
+  assert.equal(builtinHost.startCollaboration('teamCode', 0).advance(10, false, 0).pose.snapshot.guest, '一二');
 }
 
 // TeamSession: solo intro -> continuous working -> aligned review -> return to working -> highFive -> exiting, plus stops.
@@ -717,7 +808,7 @@ for (const kind of ['failed', 'cancel', undefined, 'command']) {
 }
 
 // Cooldown on teamReview must not emit pet-ai-team-stop and kill an active teamCode;
-// approval emits reason='approval' while cancel emits reason='stop'.
+// approvals do not synthesize a stop, cancel emits 'stop', and reactionsEnabled=false emits 'disabled'.
 {
   const realNow = performance.now.bind(performance);
   let clock = 1_000_000;
@@ -746,11 +837,13 @@ for (const kind of ['failed', 'cancel', undefined, 'command']) {
     // teamReview is skipped by cooldown -> must NOT stop the running teamCode!
     assert.equal(send(2, 'testing'), true);
     assert.deepEqual(stops, []);
-    // Approval emits reason='approval'; cancel emits reason='stop'.
+    // Approvals no longer synthesize a stop that races the selected action.
     send(2, 'attention', { pending: 1 });
-    assert.deepEqual(stops, ['approval']);
+    assert.deepEqual(stops, []);
     send(1, 'cancel');
-    assert.deepEqual(stops, ['approval', 'stop']);
+    assert.deepEqual(stops, ['stop']);
+    send(2, undefined, { enabled: false, reactionsEnabled: false });
+    assert.deepEqual(stops, ['stop', 'disabled']);
   } finally {
     performance.now = realNow;
   }

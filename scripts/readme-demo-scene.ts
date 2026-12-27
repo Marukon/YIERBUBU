@@ -9,6 +9,7 @@ import { scene, smoothStep } from '../src/drawUtils';
 import { drawExitingBear, drawExitForeground } from '../src/exit';
 import { exitMotionAt } from '../src/exitMotion';
 import { addCanvasKeyProjection, drawCanvasKeyProjections, type CanvasKeyProjection } from '../src/keyProjection';
+import type { BuiltinCollaborationPose } from '../src/characters/builtin/collaboration';
 import type { MemberFrame } from '../src/characters/types';
 
 const width = 760;
@@ -235,11 +236,15 @@ export function createRenderer(canvas: HTMLCanvasElement) {
         const teamPhase = p < .34 ? 'entering' : p < .60 ? 'working' : p < .78 ? 'reviewing' : 'highFive';
         const phaseElapsedMs = teamPhase === 'highFive' ? (p - .78) / .22 * 2400 : teamPhase === 'reviewing' ? (p - .60) / .18 * 2100 : t;
         phase = { entering: '伙伴入场', working: '并排敲键', reviewing: '协作思考', highFive: '击掌庆祝' }[teamPhase];
-        frame = { ...frame, team: { liveActive: false, liveBlend: 0, snapshot: {
-          phase: teamPhase, elapsedMs: teamPhase === 'entering' ? p / .34 * 5070 : t,
-          phaseElapsedMs, workAfterShowMs: t, frozenShowMs: 0, highFiveAtWorkMs: 1000,
-          attentionElapsedMs: null, description: phase,
-        } } };
+        const pose: BuiltinCollaborationPose = {
+          liveActive: false, liveBlend: 0,
+          snapshot: {
+            guest: '布布', phase: teamPhase, elapsedMs: teamPhase === 'entering' ? p / .34 * 5070 : t,
+            phaseElapsedMs, workAfterShowMs: t, frozenShowMs: 0, highFiveAtWorkMs: 1000,
+            attentionElapsedMs: null, description: phase,
+          },
+        };
+        frame = { ...frame, collaboration: { description: phase, holdUntil: 0, pose } };
         break;
       }
     }

@@ -63,12 +63,16 @@ export class InteractionController {
     this.deferred = { type: 'member', id };
   }
 
+  deferAction(id: string): void {
+    this.deferred = { type: 'action', id };
+  }
+
   // Handoffs validate against the destination after it becomes active.
   // During locked actions only replace the queue with a valid menu action.
   request(id: string, registry: ActionRegistry, handoff: boolean, locked: boolean) {
     if (this.deferred?.type === 'member') return;
     if (!handoff && !locked) return registry.findMenuAction(id);
-    if (handoff || registry.findMenuAction(id)) this.deferred = { type: 'action', id };
+    if (handoff || registry.findMenuAction(id)) this.deferAction(id);
   }
 
   takeVector(): DeferredInteraction | null {

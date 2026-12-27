@@ -92,6 +92,7 @@ export interface MemberInfo {
   readonly id: string;
   readonly name: string;
   readonly actions?: readonly ActionRegistration[];
+  readonly collaboration?: boolean;
 }
 
 export interface MenuActionSummary {
@@ -232,6 +233,22 @@ export interface FrameAccessorySelection {
   readonly variant?: string | null;
 }
 
+/** Optional runtime capability. Only the owning pack interprets the pose. */
+export interface CollaborationSession {
+  readonly isStopping: boolean;
+  readonly isFinishing: boolean;
+  request(actionId: string, now: number): boolean;
+  clearAttention(): void;
+  stop(now: number): void;
+  advance(now: number, liveActive: boolean, lastActivityAt: number): CollaborationFrame | null;
+}
+
+export interface CollaborationFrame {
+  readonly pose: unknown;
+  readonly description: string;
+  readonly holdUntil: number;
+}
+
 export interface MemberFrame {
   readonly memberId: string;
   readonly nowMs: number;
@@ -252,11 +269,7 @@ export interface MemberFrame {
   readonly activeAction?: ActiveActionFrame | null;
   readonly headphones?: FrameHeadphonesState | null;
   readonly music?: import('../musicMotion').MusicPose;
-  readonly team?: {
-    readonly snapshot: import('../teamMotion').TeamSnapshot;
-    readonly liveActive: boolean;
-    readonly liveBlend: number;
-  } | null;
+  readonly collaboration?: CollaborationFrame;
   /** During a handoff the primary member is the outgoing character. */
   readonly accessories?: Readonly<Record<string, FrameAccessorySelection>> | null;
   readonly partnerAccessories?: Readonly<Record<string, FrameAccessorySelection>> | null;
@@ -266,6 +279,7 @@ export interface PackRuntime {
   readonly id: string;
   readonly instanceId: number;
   readonly members: readonly [MemberInfo, MemberInfo];
+  startCollaboration?(memberId: string, actionId: string, now: number): CollaborationSession | undefined;
   deviceThemeFor(memberId: string): DeviceTheme;
   drawMember(ctx: CanvasRenderingContext2D, frame: MemberFrame): readonly HitRegion[];
   transitionHoldUntil?(transition: MemberTransitionFrame): number;

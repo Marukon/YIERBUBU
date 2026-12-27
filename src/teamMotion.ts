@@ -36,6 +36,7 @@ export function alignWorkMs(workElapsedMs: number, guest: Character, targetFrame
 }
 
 export interface TeamSnapshot {
+  readonly guest: Character;
   readonly phase: TeamPhase;
   /** 从 teamCode 启动至今的毫秒数 */
   readonly elapsedMs: number;
@@ -82,14 +83,6 @@ export class TeamSession {
     this.phaseStartedAt = startedAt;
   }
 
-  get currentPhase(): TeamPhase {
-    return this.phase;
-  }
-
-  get isFinished(): boolean {
-    return this.done;
-  }
-
   get isHighFivePendingOrPlaying(): boolean {
     return this.queuedHighFive || this.pendingHighFiveAt !== null || this.phase === 'highFive';
   }
@@ -115,16 +108,11 @@ export class TeamSession {
     this.pendingHighFiveAt = now + (aligned - workElapsed);
   }
 
-  canAcceptReview(now: number): boolean {
-    this.advance(now);
-    if (this.done) return false;
-    return (this.phase === 'entering' || this.phase === 'working')
-      && !this.queuedReview && this.pendingReviewAt === null
-      && !this.queuedHighFive && this.pendingHighFiveAt === null;
-  }
-
   triggerReview(now: number): boolean {
-    if (!this.canAcceptReview(now)) return false;
+    this.advance(now);
+    if (this.done || (this.phase !== 'entering' && this.phase !== 'working')
+      || this.queuedReview || this.pendingReviewAt !== null
+      || this.queuedHighFive || this.pendingHighFiveAt !== null) return false;
     if (this.phase === 'entering') {
       this.queuedReview = true;
     } else {
@@ -134,15 +122,10 @@ export class TeamSession {
     return true;
   }
 
-  canAcceptHighFive(now: number): boolean {
-    this.advance(now);
-    if (this.done) return false;
-    return (this.phase === 'entering' || this.phase === 'working' || this.phase === 'reviewing')
-      && !this.queuedHighFive && this.pendingHighFiveAt === null;
-  }
-
   triggerHighFive(now: number): boolean {
-    if (!this.canAcceptHighFive(now)) return false;
+    this.advance(now);
+    if (this.done || (this.phase !== 'entering' && this.phase !== 'working' && this.phase !== 'reviewing')
+      || this.queuedHighFive || this.pendingHighFiveAt !== null) return false;
     this.queuedReview = false;
     this.pendingReviewAt = null;
     this.queuedAttention = false;
@@ -293,6 +276,7 @@ export class TeamSession {
       : rawAfterShow;
 
     return {
+      guest: this.guest,
       phase: this.phase,
       elapsedMs,
       phaseElapsedMs,

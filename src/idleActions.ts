@@ -1,4 +1,5 @@
 import type { Character } from './bearScene';
+import type { NuzzlePose } from './nuzzleMotion';
 import { isAiAction, type AiAction, type AiDeskPose } from './aiMotion';
 import { BUILTIN_TIMINGS } from './characters/builtin/actions';
 import {
@@ -49,6 +50,8 @@ export const deskIdleEnterMs: Record<Exclude<DeskIdleKind, 'headStack' | AiActio
   cookie: cookieEnterMs,
   cheekRub: cheekRubEnterMs,
   stretch: stretchEnterMs,
+  nuzzle: 0,
+  cheekKiss: 0,
   whistle: whistleEnterMs,
   makeup: 0, // 补妆按图集的帧时间推进。
   nosePick: 0, // 抠鼻子由短待机定时器采样。
@@ -128,7 +131,7 @@ interface BobaPose {
   textStep: number;
 }
 
-export type BearIdlePose =
+type SeatedIdlePose =
   | { kind: 'phone'; pose: PhonePose }
   | { kind: 'tea'; pose: TeaPose }
   | { kind: 'boba'; pose: BobaPose }
@@ -140,8 +143,13 @@ export type BearIdlePose =
   | { kind: 'nosePick'; pose: NosePickPose }
   | { kind: 'sleep'; pose: SleepPose };
 
-export type DeskIdlePose = BearIdlePose | AiDeskPose
+export type BearIdlePose = SeatedIdlePose | { kind: 'nuzzle'; pose: NuzzlePose };
+
+// 双人动画的姿势计算随画稿延迟加载，待机控制器只传递播放时间。
+export type DeskIdlePose = SeatedIdlePose | AiDeskPose
   | { kind: 'headStack'; pose: HeadStackPose }
+  | { kind: 'cheekKiss'; elapsedMs: number }
+  | { kind: 'nuzzle'; elapsedMs: number }
   | { kind: 'cheekRub'; pose: CheekRubPose }
   | { kind: 'stretch'; pose: StretchPose }
   | { kind: 'makeup'; pose: MakeupPose };
@@ -653,6 +661,14 @@ export function deskIdlePoseAt(kind: DeskIdleKind, elapsedMs: number, character:
   if (kind === 'cookie') return { kind: 'cookie', pose: cookiePoseAt(elapsedMs) };
   if (kind === 'cheekRub') return { kind: 'cheekRub', pose: cheekRubPoseAt(elapsedMs) };
   if (kind === 'headStack') return { kind, pose: headStackPoseAt(character, elapsedMs) };
+  if (kind === 'cheekKiss') {
+    return character === '一二' && elapsedMs < BUILTIN_TIMINGS.cheekKissDurationMs
+      ? { kind, elapsedMs } : null;
+  }
+  if (kind === 'nuzzle') {
+    return character === '布布' && elapsedMs < BUILTIN_TIMINGS.nuzzleDurationMs
+      ? { kind, elapsedMs } : null;
+  }
   if (kind === 'stretch') return { kind: 'stretch', pose: stretchPoseAt(character, elapsedMs) };
   if (kind === 'whistle') {
     const pose = whistlePoseAt(elapsedMs);

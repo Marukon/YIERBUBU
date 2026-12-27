@@ -94,8 +94,13 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
             .text("interact-boba", "喝珍珠奶茶")
             .text("interact-cola", "喝可乐")
             .build()?;
+        let partner_action = match character {
+            Character::布布 => item("interact-nuzzle", "贴贴")?,
+            Character::一二 => item("interact-cheek-kiss", "亲亲")?,
+        };
         let do_menu = SubmenuBuilder::new(app, "做点啥")
             .text("interact-head-stack", "叠叠乐")
+            .items(&[&partner_action])
             .text("interact-cheek-rub", "揉脸")
             .text("interact-stretch", "伸懒腰")
             .text("interact-whistle", "吹口哨")
@@ -196,6 +201,10 @@ pub(super) fn menu_action_for_id(
         "interact-stretch" => MenuAction::Interact(PetInteraction::Stretch),
         "interact-whistle" => MenuAction::Interact(PetInteraction::Whistle),
         "interact-head-stack" => MenuAction::Interact(PetInteraction::HeadStack),
+        "interact-cheek-kiss" if character == Character::一二 => {
+            MenuAction::Interact(PetInteraction::CheekKiss)
+        }
+        "interact-nuzzle" if character == Character::布布 => MenuAction::Interact(PetInteraction::Nuzzle),
         "interact-exclusive" => match character {
             Character::一二 => MenuAction::Interact(PetInteraction::Makeup),
             Character::布布 => MenuAction::Interact(PetInteraction::NosePick),
@@ -216,7 +225,7 @@ pub(super) fn menu_action_for_id(
 pub(super) fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let desktop = app.state::<Desktop>();
     let id = event.id().as_ref();
-    let character = if id == "interact-exclusive" {
+    let character = if matches!(id, "interact-exclusive" | "interact-nuzzle" | "interact-cheek-kiss") {
         lock_unpoisoned(&desktop.file).saved.preferences.character
     } else {
         Character::default()
@@ -249,6 +258,8 @@ pub enum PetInteraction {
     Stretch,
     Whistle,
     HeadStack,
+    Nuzzle,
+    CheekKiss,
     Makeup,
     NosePick,
 }

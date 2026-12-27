@@ -266,15 +266,13 @@ fn saved_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
     };
     if let Some(legacy) = Character::from_selection(&selection) {
         let partner = legacy.other();
-        let exclusive = match legacy {
-            Character::一二 => MenuActionSummary {
-                id: "makeup".into(),
-                label: "补妆".into(),
-            },
-            Character::布布 => MenuActionSummary {
-                id: "nosePick".into(),
-                label: "抠鼻屎".into(),
-            },
+        let action = |id: &str, label: &str| MenuActionSummary {
+            id: id.into(),
+            label: label.into(),
+        };
+        let (paired, exclusive) = match legacy {
+            Character::一二 => (action("cheekKiss", "亲亲"), action("makeup", "补妆")),
+            Character::布布 => (action("nuzzle", "贴贴"), action("nosePick", "抠鼻屎")),
         };
         return ActiveMenuMetadata {
             selection,
@@ -288,46 +286,17 @@ fn saved_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
             partner_selection: partner.to_selection(),
             switch_label: switch_character_label(legacy).into(),
             menu_actions: vec![
-                MenuActionSummary {
-                    id: "noodle".into(),
-                    label: "吃泡面".into(),
-                },
-                MenuActionSummary {
-                    id: "drumstick".into(),
-                    label: "吃鸡腿".into(),
-                },
-                MenuActionSummary {
-                    id: "cookie".into(),
-                    label: "吃饼干".into(),
-                },
-                MenuActionSummary {
-                    id: "tea".into(),
-                    label: "喝热茶".into(),
-                },
-                MenuActionSummary {
-                    id: "boba".into(),
-                    label: "喝珍珠奶茶".into(),
-                },
-                MenuActionSummary {
-                    id: "cola".into(),
-                    label: "喝可乐".into(),
-                },
-                MenuActionSummary {
-                    id: "headStack".into(),
-                    label: "叠叠乐".into(),
-                },
-                MenuActionSummary {
-                    id: "cheekRub".into(),
-                    label: "揉脸".into(),
-                },
-                MenuActionSummary {
-                    id: "stretch".into(),
-                    label: "伸懒腰".into(),
-                },
-                MenuActionSummary {
-                    id: "whistle".into(),
-                    label: "吹口哨".into(),
-                },
+                action("noodle", "吃泡面"),
+                action("drumstick", "吃鸡腿"),
+                action("cookie", "吃饼干"),
+                action("tea", "喝热茶"),
+                action("boba", "喝珍珠奶茶"),
+                action("cola", "喝可乐"),
+                action("headStack", "叠叠乐"),
+                paired,
+                action("cheekRub", "揉脸"),
+                action("stretch", "伸懒腰"),
+                action("whistle", "吹口哨"),
                 exclusive,
             ],
         };

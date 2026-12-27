@@ -161,6 +161,10 @@ fn switches_character_and_round_trips_menu_action() {
     assert_eq!(action, MenuAction::SwitchCharacter);
     let interact: MenuAction = serde_json::from_str("{\"interact\":\"nosePick\"}").unwrap();
     assert_eq!(interact, MenuAction::Interact(PetInteraction::NosePick));
+    let nuzzle: MenuAction = serde_json::from_str(r#"{"interact":"nuzzle"}"#).unwrap();
+    assert_eq!(nuzzle, MenuAction::Interact(PetInteraction::Nuzzle));
+    let kiss: MenuAction = serde_json::from_str(r#"{"interact":"cheekKiss"}"#).unwrap();
+    assert_eq!(kiss, MenuAction::Interact(PetInteraction::CheekKiss));
     let noodle: MenuAction = serde_json::from_str("{\"interact\":\"noodle\"}").unwrap();
     assert_eq!(noodle, MenuAction::Interact(PetInteraction::Noodle));
     let drumstick: MenuAction = serde_json::from_str("{\"interact\":\"drumstick\"}").unwrap();
@@ -334,6 +338,22 @@ fn maps_all_native_menu_ids_to_expected_actions() {
     assert_eq!(
         menu_action_for_id("interact-head-stack", true, false, false, Character::布布),
         Some(MenuAction::Interact(PetInteraction::HeadStack))
+    );
+    assert_eq!(
+        menu_action_for_id("interact-cheek-kiss", true, false, false, Character::一二),
+        Some(MenuAction::Interact(PetInteraction::CheekKiss))
+    );
+    assert_eq!(
+        menu_action_for_id("interact-cheek-kiss", true, false, false, Character::布布),
+        None
+    );
+    assert_eq!(
+        menu_action_for_id("interact-nuzzle", true, false, false, Character::布布),
+        Some(MenuAction::Interact(PetInteraction::Nuzzle))
+    );
+    assert_eq!(
+        menu_action_for_id("interact-nuzzle", true, false, false, Character::一二),
+        None
     );
     assert_eq!(
         menu_action_for_id("interact-exclusive", true, false, false, Character::一二),

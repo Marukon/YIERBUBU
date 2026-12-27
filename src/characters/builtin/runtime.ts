@@ -5,7 +5,7 @@ import {
 import { aiAnimations, registerAiAnimations } from '../../aiMotion';
 import { builtinAiAnimations } from '../../aiVectorActions';
 import { smoothStep } from '../../drawUtils';
-import { BEIHAI_BEAR_MODEL_ID, EARPODS_MODEL_ID, resolveAirPodsMaxColor, resolveBeihaiBearColor } from '../../accessories';
+import { BEIHAI_BEAR_MODEL_ID, EARPODS_MODEL_ID, resolveAirPodsMaxColor, resolveBeihaiBearColor, type WornHeadphones } from '../../accessories';
 import { drawEntrance } from '../../entrance';
 import { drawOverEarTransitionFrame, drawEarPodsTransitionFrame } from '../../headphones';
 import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from '../../fishing';
@@ -87,10 +87,10 @@ export function createBuiltinPackRuntime(): PackRuntime {
     const rightPaw = frame.rightPaw as PawMotion | null;
 
     const art = artwork;
-    function loadingFrame() {
+    function loadingFrame(headphones: WornHeadphones = null) {
       if (!loading) void preloadBuiltinArtwork().catch(console.error);
       return headHitAreaToRegions(drawBearScene(ctx, leftPaw, rightPaw, workstation, character,
-        frame.facing, frame.headRub, frame.sweat));
+        frame.facing, frame.headRub, frame.sweat, undefined, 1, null, false, undefined, undefined, false, headphones));
     }
 
     // 1. Exclusive transitions (exit / entrance / handoff)
@@ -147,6 +147,12 @@ export function createBuiltinPackRuntime(): PackRuntime {
     // 3. Dedicated desk idle renderers
     let deskIdle = (frame.deskIdle ?? null) as DeskIdlePose | null;
     if (deskIdle && 'elapsedMs' in deskIdle) {
+      if (deskIdle.kind === 'cheekKiss' || deskIdle.kind === 'nuzzle') {
+        if (!art) return loadingFrame(worn);
+        const draw = deskIdle.kind === 'cheekKiss' ? art.drawCheekKissFrame : art.drawNuzzleFrame;
+        draw(ctx, workstation, deskIdle.elapsedMs, worn);
+        return [];
+      }
       const animation = aiAnimations[deskIdle.kind];
       if (animation) {
         return headHitAreaToRegions(animation.draw(ctx, deskIdle, character, workstation, worn, frame));

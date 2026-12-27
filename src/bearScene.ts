@@ -514,6 +514,10 @@ function headPose(
     transform.scaleSelf((1 + 0.014 * squeeze) * mix(idleScaleX, 1, rub.amount),
       (1 - 0.028 * squeeze) * mix(idleScaleY, 1, rub.amount));
   }
+  if (deskIdle?.kind === 'nuzzle') {
+    const { x, y, angle } = deskIdle.pose;
+    transform.translateSelf(x, y).rotateSelf(angle);
+  }
   transform.translateSelf(-120, -145);
   if (facing === 'right') transform.translateSelf(headMirrorWidth, 0).scaleSelf(-1, 1);
 
@@ -522,6 +526,28 @@ function headPose(
     leftTurn, rightTurn, dip, centered, lookingDown, phone, tea, boba, cola, eatPose, sleep, whistle, nosePick,
     isBubu, turn, cheekDip, faceTurn, turnedHead,
   };
+}
+
+function drawNuzzleMouth(ctx: CanvasRenderingContext2D, m: number): void {
+  ctx.save();
+  ctx.translate(111 + 3 * m, 113);
+  ctx.lineWidth = 2.9;
+  ctx.beginPath();
+  ctx.moveTo(-8 + 3.7 * m, 1.2 * m);
+  ctx.bezierCurveTo(-7 + 4 * m, 4 - 3 * m, -2, 4 - 4 * m, 0, -1.2 * m);
+  ctx.bezierCurveTo(2, 4 - 4 * m, 7 - 4 * m, 4 - 3 * m, 8 - 3.7 * m, 1.2 * m);
+  ctx.stroke();
+  ctx.restore();
+}
+function drawNuzzleEyes(ctx: CanvasRenderingContext2D): void {
+  ctx.lineWidth = 3.7;
+  for (const x of [84.5, 137.5]) {
+    ctx.beginPath();
+    ctx.moveTo(x - 6.1, 110.5);
+    ctx.bezierCurveTo(x - 5, 104.7, x + 5, 104.7, x + 6.1, 110.5);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 2.9;
 }
 
 function drawHead(
@@ -659,8 +685,9 @@ function drawHead(
     const baseGazeX = centered ? 11 : -2 * leftTurn - 2.4 * left.mouseReach + 1.2 * rightTurn;
     const baseGazeY = 2.5 * dip + left.mouseReach + (lookingDown ? 6 : 0);
     // 左侧原画的嘴心在 x=111，右侧镜像在 x=133；眼睛和嘴共用这段位移。
-    const gazeX = baseGazeX + (phone?.gazeX ?? 0) + (gazeOffset?.x ?? 0) + 2 * faceTurn;
-    const gazeY = baseGazeY + (phone?.gazeY ?? sleep?.gazeY ?? 0) + (gazeOffset?.y ?? 0);
+    const nuzzle = deskIdle?.kind === 'nuzzle' ? deskIdle.pose : null;
+    const gazeX = baseGazeX + (phone?.gazeX ?? nuzzle?.lookX ?? 0) + (gazeOffset?.x ?? 0) + 2 * faceTurn;
+    const gazeY = baseGazeY + (phone?.gazeY ?? sleep?.gazeY ?? nuzzle?.lookY ?? 0) + (gazeOffset?.y ?? 0);
     ctx.translate(mix(gazeX, mirrored ? 20 : 4, gather) - 7 * align, mix(gazeY, -7, gather) - align);
     if (gather > 0) {
       ctx.translate(111, 109);
@@ -668,7 +695,9 @@ function drawHead(
       ctx.translate(-111, -109);
     }
     ctx.lineWidth = 2.9;
-    if (music && music.lid > .001) {
+    if (nuzzle?.eyesClosed) {
+      drawNuzzleEyes(ctx);
+    } else if (music && music.lid > .001) {
       drawMusicEye(ctx, 84.5, 108.5 + faceTurn, music.lid);
       drawMusicEye(ctx, 137.5, 109.5 - faceTurn, music.lid);
     } else if (whistle) {
@@ -698,7 +727,9 @@ function drawHead(
     }
     if (phone && phone.browAlpha > 0.01) drawPhoneBrows(ctx, phone.browAlpha);
     if (cola && cola.browAlpha > 0.01) drawColaBrows(ctx, cola.browAlpha, cola.suck);
-    if (whistle) {
+    if (nuzzle?.pout) {
+      drawNuzzleMouth(ctx, nuzzle.pout);
+    } else if (whistle) {
       drawWhistleMouth(ctx, smile, whistle);
     } else if (nosePick) {
       drawNosePickMouth(ctx, smile, nosePick.expression);
@@ -1014,6 +1045,19 @@ function applyBearStyle(ctx: CanvasRenderingContext2D, transform: DOMMatrix, cha
   ctx.lineWidth = outlineWidth;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+}
+
+// 肩线向上延伸到下巴后方，歪头时保持与身体相连。
+const kissArm = pawPaths(restingPaw, 1);
+
+export function drawRestingYierBody(ctx: CanvasRenderingContext2D): void {
+  ctx.save();
+  applyBearStyle(ctx, bearToScene, '一二');
+  paintSilhouette(ctx, restingTorso);
+  paintSilhouette(ctx, kissArm);
+  ctx.fillStyle = ink;
+  ctx.fill(collar);
+  ctx.restore();
 }
 
 export function drawSceneChair(

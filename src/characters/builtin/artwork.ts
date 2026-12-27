@@ -4,5 +4,7 @@ export { drawCharacterSwitch, switchHoldUntil } from '../../characterSwitch';
 export { drawExit, exitHoldUntil, exitMs } from '../../exit';
 export { drawTeamScene, teamSceneHoldUntil } from '../../teamScene';
 export { drawHeadStackFrame } from '../../headStack';
+export { drawCheekKissFrame } from '../../cheekKiss';
+export { drawNuzzleFrame } from '../../nuzzle';
 export { drawMakeupFrame } from '../../makeup';
 export { drawStretchFrame } from '../../stretch';

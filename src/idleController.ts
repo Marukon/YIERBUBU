@@ -1,4 +1,5 @@
 import type { Character } from './bearScene';
+import { BUILTIN_TIMINGS } from './characters/builtin/actions';
 import { aiAnimations, isAiAction, type AiAction } from './aiMotion';
 import { idleInterval } from './renderCadence';
 import type { ActionRegistry } from './characters/actions';
@@ -33,6 +34,7 @@ interface FishingMotion {
 
 type LongIdleKind = 'fishing' | 'phone';
 
+const pairNextFrameIn = (ms: number) => 30 - ms % 30;
 const builtinShortIdleActions = {
   tea: { durationMs: teaDurationMs },
   boba: { durationMs: bobaDurationMs },
@@ -42,6 +44,8 @@ const builtinShortIdleActions = {
   cookie: { durationMs: cookieDurationMs },
   cheekRub: { durationMs: cheekRubDurationMs },
   headStack: { durationMs: headStackDurationMs },
+  nuzzle: { durationMs: BUILTIN_TIMINGS.nuzzleDurationMs, nextFrameIn: pairNextFrameIn },
+  cheekKiss: { durationMs: BUILTIN_TIMINGS.cheekKissDurationMs, nextFrameIn: pairNextFrameIn },
   stretch: { durationMs: stretchDurationMs },
   whistle: { durationMs: whistleDurationMs },
   makeup: { durationMs: makeupDurationMs, nextFrameIn: makeupNextFrameIn },
@@ -88,6 +92,8 @@ const idleDescriptions: Record<Exclude<IdleKind, AiAction>, string> = {
   cheekRub: '正在揉脸',
   stretch: '正在伸懒腰',
   headStack: '正在和伙伴玩叠叠乐',
+  nuzzle: '正在和一二贴贴',
+  cheekKiss: '正在和布布亲亲',
   whistle: '正在吹口哨',
   makeup: '正在补妆',
   nosePick: '正在抠鼻屎',

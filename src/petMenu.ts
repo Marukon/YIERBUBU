@@ -29,6 +29,7 @@ const interactMenu = document.querySelector<HTMLDivElement>('#submenu-interact')
 const customInteractMenu = document.querySelector<HTMLDivElement>('#submenu-custom-interact')!;
 const switchCharacter = document.querySelector<HTMLButtonElement>('#switch-character')!;
 const pause = document.querySelector<HTMLButtonElement>('#pause')!;
+const partnerInteract = document.querySelector<HTMLButtonElement>('#partner-interact')!;
 const exclusiveInteract = document.querySelector<HTMLButtonElement>('#exclusive-interact')!;
 
 const categoryTriggers = [...interactMenu.querySelectorAll<HTMLButtonElement>('[data-category]')];
@@ -281,16 +282,14 @@ function scheduleCategorySwitch(category: CategoryId) {
 }
 
 function applyCharacter(character: Character) {
+  const isBubu = character === '布布';
   document.documentElement.dataset.character = character;
-  document.documentElement.dataset.theme = character === '布布' ? 'cool' : 'warm';
-  switchCharacter.textContent = character === '布布' ? '让一二交班' : '让布布交班';
-  if (character === '布布') {
-    exclusiveInteract.textContent = '抠鼻屎';
-    exclusiveInteract.dataset.interact = 'nosePick';
-  } else {
-    exclusiveInteract.textContent = '补妆';
-    exclusiveInteract.dataset.interact = 'makeup';
-  }
+  document.documentElement.dataset.theme = isBubu ? 'cool' : 'warm';
+  switchCharacter.textContent = isBubu ? '让一二交班' : '让布布交班';
+  partnerInteract.dataset.interact = isBubu ? 'nuzzle' : 'cheekKiss';
+  partnerInteract.textContent = isBubu ? '贴贴' : '亲亲';
+  exclusiveInteract.dataset.interact = isBubu ? 'nosePick' : 'makeup';
+  exclusiveInteract.textContent = isBubu ? '抠鼻屎' : '补妆';
 }
 
 function applyMenuState(state: PetMenuState) {

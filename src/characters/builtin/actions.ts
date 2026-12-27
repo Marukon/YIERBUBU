@@ -1,6 +1,7 @@
+import { cheekKissDurationMs } from '../../cheekKissMotion';
 import { exitMs } from '../../exitMotion';
 import { headStackDurationMs } from '../../headStackMotion';
-import type { ActionRegistration, Handoff } from '../types';
+import type { ActionRegistration, Handoff, Trigger } from '../types';
 import { BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER } from './catalog';
 
 // Pure timing constants matching the builtin Canvas animations (DOM-free so
@@ -23,6 +24,8 @@ export const BUILTIN_TIMINGS = Object.freeze({
   cookieDurationMs: 1_450 + 320 * 14,
   cheekRubDurationMs: 740 + 840 * 3,
   headStackDurationMs,
+  nuzzleDurationMs: 4_500,
+  cheekKissDurationMs,
   stretchDurationMs: 5_160,
   whistleDurationMs: 5_200,
   makeupDurationMs: 3_560,
@@ -38,6 +41,29 @@ const randomTrigger = (weight: number) =>
     cooldownMs: BUILTIN_TIMINGS.shortIdleCooldownMs,
   });
 
+type DurationId<Key> = Key extends `${infer Id}DurationMs` ? Id : never;
+
+function menuAction(
+  id: DurationId<keyof typeof BUILTIN_TIMINGS>,
+  label: string,
+  { weight = 2, locked = false, reminder }: {
+    weight?: number;
+    locked?: boolean;
+    reminder?: 'start' | 'acknowledge';
+  } = {},
+): ActionRegistration {
+  const triggers: Trigger[] = [Object.freeze({ type: 'menu', label })];
+  if (weight > 0) triggers.push(randomTrigger(weight));
+  if (reminder) triggers.push(Object.freeze({ type: 'restReminder', phase: reminder }));
+  return Object.freeze({
+    id,
+    label,
+    ...(locked && { interruptible: false }),
+    triggers: Object.freeze(triggers),
+    behavior: Object.freeze({ kind: 'builtin', handler: id, durationMs: BUILTIN_TIMINGS[`${id}DurationMs`] }),
+  });
+}
+
 const BUILTIN_SHARED_ACTIONS: readonly ActionRegistration[] = Object.freeze([
   Object.freeze({
     id: 'cheekPinch',
@@ -51,93 +77,16 @@ const BUILTIN_SHARED_ACTIONS: readonly ActionRegistration[] = Object.freeze([
     triggers: Object.freeze([Object.freeze({ type: 'pointer' as const, area: 'head', gesture: 'drag' as const })]),
     behavior: Object.freeze({ kind: 'builtin' as const, handler: 'headRub' }),
   }),
-  Object.freeze({
-    id: 'tea',
-    label: '喝热茶',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '喝热茶' }),
-      randomTrigger(2),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'tea', durationMs: BUILTIN_TIMINGS.teaDurationMs }),
-  }),
-  Object.freeze({
-    id: 'boba',
-    label: '喝珍珠奶茶',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '喝珍珠奶茶' }),
-      randomTrigger(2),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'boba', durationMs: BUILTIN_TIMINGS.bobaDurationMs }),
-  }),
-  Object.freeze({
-    id: 'cola',
-    label: '喝可乐',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '喝可乐' }),
-      randomTrigger(2),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'cola', durationMs: BUILTIN_TIMINGS.colaDurationMs }),
-  }),
-  Object.freeze({
-    id: 'noodle',
-    label: '吃泡面',
-    triggers: Object.freeze([Object.freeze({ type: 'menu' as const, label: '吃泡面' })]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'noodle', durationMs: BUILTIN_TIMINGS.noodleDurationMs }),
-  }),
-  Object.freeze({
-    id: 'drumstick',
-    label: '吃鸡腿',
-    triggers: Object.freeze([Object.freeze({ type: 'menu' as const, label: '吃鸡腿' })]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'drumstick', durationMs: BUILTIN_TIMINGS.drumstickDurationMs }),
-  }),
-  Object.freeze({
-    id: 'cookie',
-    label: '吃饼干',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '吃饼干' }),
-      randomTrigger(2),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'cookie', durationMs: BUILTIN_TIMINGS.cookieDurationMs }),
-  }),
-  Object.freeze({
-    id: 'headStack',
-    label: '叠叠乐',
-    interruptible: false,
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '叠叠乐' }),
-      randomTrigger(2),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'headStack', durationMs: BUILTIN_TIMINGS.headStackDurationMs }),
-  }),
-  Object.freeze({
-    id: 'cheekRub',
-    label: '揉脸',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '揉脸' }),
-      randomTrigger(2),
-      Object.freeze({ type: 'restReminder' as const, phase: 'start' as const }),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'cheekRub', durationMs: BUILTIN_TIMINGS.cheekRubDurationMs }),
-  }),
-  Object.freeze({
-    id: 'stretch',
-    label: '伸懒腰',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '伸懒腰' }),
-      randomTrigger(2),
-      Object.freeze({ type: 'restReminder' as const, phase: 'acknowledge' as const }),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'stretch', durationMs: BUILTIN_TIMINGS.stretchDurationMs }),
-  }),
-  Object.freeze({
-    id: 'whistle',
-    label: '吹口哨',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '吹口哨' }),
-      randomTrigger(1),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'whistle', durationMs: BUILTIN_TIMINGS.whistleDurationMs }),
-  }),
+  menuAction('tea', '喝热茶'),
+  menuAction('boba', '喝珍珠奶茶'),
+  menuAction('cola', '喝可乐'),
+  menuAction('noodle', '吃泡面', { weight: 0 }),
+  menuAction('drumstick', '吃鸡腿', { weight: 0 }),
+  menuAction('cookie', '吃饼干'),
+  menuAction('headStack', '叠叠乐', { locked: true }),
+  menuAction('cheekRub', '揉脸', { reminder: 'start' }),
+  menuAction('stretch', '伸懒腰', { reminder: 'acknowledge' }),
+  menuAction('whistle', '吹口哨', { weight: 1 }),
   Object.freeze({
     id: 'fishing',
     label: '摸鱼',
@@ -172,28 +121,14 @@ const BUILTIN_SHARED_ACTIONS: readonly ActionRegistration[] = Object.freeze([
 
 export const BUILTIN_YIER_ACTIONS: readonly ActionRegistration[] = Object.freeze([
   ...BUILTIN_SHARED_ACTIONS,
-  Object.freeze({
-    id: 'makeup',
-    label: '补妆',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '补妆' }),
-      randomTrigger(2),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'makeup', durationMs: BUILTIN_TIMINGS.makeupDurationMs }),
-  }),
+  menuAction('cheekKiss', '亲亲', { locked: true }),
+  menuAction('makeup', '补妆'),
 ]);
 
 export const BUILTIN_BUBU_ACTIONS: readonly ActionRegistration[] = Object.freeze([
   ...BUILTIN_SHARED_ACTIONS,
-  Object.freeze({
-    id: 'nosePick',
-    label: '抠鼻屎',
-    triggers: Object.freeze([
-      Object.freeze({ type: 'menu' as const, label: '抠鼻屎' }),
-      randomTrigger(2),
-    ]),
-    behavior: Object.freeze({ kind: 'builtin' as const, handler: 'nosePick', durationMs: BUILTIN_TIMINGS.nosePickDurationMs }),
-  }),
+  menuAction('nuzzle', '贴贴', { locked: true }),
+  menuAction('nosePick', '抠鼻屎'),
 ]);
 
 export const BUILTIN_HANDOFFS: readonly Handoff[] = Object.freeze([

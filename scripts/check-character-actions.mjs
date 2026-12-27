@@ -28,6 +28,58 @@ const { BUILTIN_YIER_ACTIONS, BUILTIN_BUBU_ACTIONS, BUILTIN_HANDOFFS, BUILTIN_TI
 const { BUILTIN_PACK_ID, BUILTIN_MEMBER_YIER, BUILTIN_MEMBER_BUBU } = builtinCatalogMod;
 const { WARM_DEVICE_THEME, COOL_DEVICE_THEME } = deviceThemeMod;
 
+{
+  const { nuzzlePoseAt } = await loadTsModule('src/nuzzleMotion.ts');
+  const { nuzzleFrames, nuzzlePaths } = await loadTsModule('src/nuzzleFrames.ts');
+  assert.equal(nuzzleFrames.length, 25);
+  nuzzleFrames.forEach((layers, i) => {
+    assert.equal(nuzzlePoseAt(600 + i * 90).frame, i);
+    assert.equal(nuzzlePoseAt(689 + i * 90).frame, i);
+    assert(layers.every(id => typeof nuzzlePaths[id] === 'string'));
+    assert(layers[0] && layers[1]);
+    assert.equal(layers.length, 5);
+    assert.equal(Boolean(layers[4]), i >= 10 && i < 22);
+  });
+  assert.equal(nuzzlePoseAt(2850).frame, null);
+  assert.equal(nuzzlePoseAt(1320).eyesClosed, true);
+  assert.equal(nuzzlePoseAt(3040).eyesClosed, false);
+  assert.equal(BUILTIN_TIMINGS.nuzzleDurationMs, 4500);
+  assert.deepEqual(nuzzlePoseAt(BUILTIN_TIMINGS.nuzzleDurationMs), nuzzlePoseAt(0));
+}
+
+{
+  const { cheekKissPoseAt } = await loadTsModule('src/cheekKissMotion.ts');
+  const { cheekKissDurationMs } = BUILTIN_TIMINGS;
+  const { kissFrames, kissPaths } = await loadTsModule('src/cheekKissFrames.ts');
+  assert.equal(kissFrames.length, 19);
+  const seatAtKiss = cheekKissPoseAt(1200).seatX;
+  assert.equal(cheekKissPoseAt(0).seatX, 0);
+  assert(seatAtKiss > 0);
+  assert.equal(cheekKissPoseAt(810).seatX, seatAtKiss / 2);
+  assert.equal(cheekKissPoseAt(3240).seatX, seatAtKiss);
+  assert.equal(cheekKissPoseAt(3765).seatX, seatAtKiss / 2);
+  assert.equal(cheekKissPoseAt(cheekKissDurationMs).seatX, 0);
+  kissFrames.forEach((layers, i) => {
+    assert.equal(cheekKissPoseAt(1200 + i * 90).frame, i);
+    assert.equal(cheekKissPoseAt(1200 + i * 90).seatX, seatAtKiss);
+    assert.equal(cheekKissPoseAt(1289 + i * 90).frame, i);
+    assert.equal(layers.length, 7);
+    assert(layers.every(id => typeof kissPaths[id] === 'string'));
+    // 一二只保留脸和五官，肩膀以下由静止坐姿绘制。
+    const face = kissPaths[layers[3]].split('M').slice(1);
+    assert(face.length >= 4 && face.every(path => parseFloat(path.split(' ')[1]) < 188));
+    assert.equal(Boolean(layers[6]), i >= 3 && i <= 13);
+  });
+  assert.equal(cheekKissDurationMs, 4410);
+  assert.equal(cheekKissPoseAt(2910).frame, null);
+  assert.equal(cheekKissPoseAt(3240).turn, 1);
+  assert.equal(cheekKissPoseAt(3360).distance, 0);
+  assert.equal(cheekKissPoseAt(4200).distance, 1);
+  assert(cheekKissPoseAt(3600).distance > 0);
+  assert.equal(cheekKissPoseAt(cheekKissDurationMs).distance, 1);
+  assert.equal(cheekKissPoseAt(cheekKissDurationMs).settle, 0);
+}
+
 // Paired team motion keeps the typing interval, meets on the seventh pose of yes.gif and releases before idle.
 {
   const { highFiveFrameMs, highFiveMs, highFivePoseAt, guestExitPoseAt } =
@@ -451,12 +503,14 @@ for (let mask = 0; mask < 8; mask++) {
   );
   const host = new CharacterRuntimeHost(builtin, 'yier');
   const reg = new ActionRegistry(builtin, 'yier');
-  function checkRandomHeadStack() {
-    assert.deepEqual(reg.index.menu.filter(m => m.action.interruptible === false).map(m => m.id), ['headStack']);
-    assert.equal(reg.index.random.reduce((s, r) => s + r.weight, 0), 17);
+  function checkRandomHeadStack(bubu = false) {
+    const total = 19;
+    assert.deepEqual(reg.index.menu.filter(m => m.action.interruptible === false).map(m => m.id),
+      ['headStack', bubu ? 'nuzzle' : 'cheekKiss']);
+    assert.equal(reg.index.random.reduce((s, r) => s + r.weight, 0), total);
     assert(reg.index.random.every(entry => entry.chance === 0.5));
     // Tea, boba, cola and cookie occupy the first eight slots. Head stack gets the next two.
-    const pick = reg.pickWeightedRandomAction(() => 9 / 17);
+    const pick = reg.pickWeightedRandomAction(() => 9 / total);
     assert.equal(pick.action.id, 'headStack');
     assert.equal(pick.weight, 2);
     assert.equal(pick.cooldownMs, BUILTIN_TIMINGS.shortIdleCooldownMs);
@@ -465,9 +519,12 @@ for (let mask = 0; mask < 8; mask++) {
   // Yier exclusivity: makeup YES, nosePick NO
   assert.equal(reg.hasAction('makeup'), true);
   assert.equal(reg.hasAction('nosePick'), false);
+  assert.equal(reg.hasAction('nuzzle'), false);
+  assert.equal(reg.findMenuAction('cheekKiss')?.label, '亲亲');
+  assert.equal(reg.pickWeightedRandomAction(() => 16 / 19).action.id, 'cheekKiss');
   assert.equal(Boolean(reg.findMenuAction('makeup')), true);
   assert.equal(Boolean(reg.findMenuAction('nosePick')), false);
-  assert.deepEqual(reg.menuActions().slice(-5).map(m => m.id), ['headStack', 'cheekRub', 'stretch', 'whistle', 'makeup']);
+  assert.deepEqual(reg.menuActions().slice(-6).map(m => m.id), ['headStack', 'cheekRub', 'stretch', 'whistle', 'cheekKiss', 'makeup']);
   checkRandomHeadStack();
   // Menu-only items must not be in random pool; cookie is in both menu and random pool
   assert.equal(Boolean(reg.findMenuAction('noodle')), true);
@@ -488,11 +545,14 @@ for (let mask = 0; mask < 8; mask++) {
   reg.bind(builtin, 'bubu');
   assert.equal(reg.hasAction('nosePick'), true);
   assert.equal(reg.hasAction('makeup'), false);
-  checkRandomHeadStack();
+  assert.equal(reg.hasAction('cheekKiss'), false);
+  assert.equal(reg.findMenuAction('nuzzle')?.label, '贴贴');
+  assert.equal(reg.pickWeightedRandomAction(() => 16 / 19).action.id, 'nuzzle');
+  checkRandomHeadStack(true);
   assert.equal(host.deviceTheme.id, 'cool');
 
   const caps = summarizeMemberCapabilities(builtin.members[1]);
-  assert.deepEqual(caps.menuActions.slice(-5).map(m => m.id), ['headStack', 'cheekRub', 'stretch', 'whistle', 'nosePick']);
+  assert.deepEqual(caps.menuActions.slice(-6).map(m => m.id), ['headStack', 'cheekRub', 'stretch', 'whistle', 'nuzzle', 'nosePick']);
   assert.equal(reg.findMenuAction('headStack')?.label, '叠叠乐');
   assert(!caps.menuActions.some((m) => m.id === 'makeup'));
   assert(caps.supportedTriggers.includes('pointer'));

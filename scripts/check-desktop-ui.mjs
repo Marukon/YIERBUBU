@@ -78,6 +78,11 @@ class CdpClient {
       this.ws.addEventListener('open', resolve);
       this.ws.addEventListener('error', reject);
     });
+    // A crashed browser cannot reply to outstanding commands. Don't leave CI waiting.
+    this.ws.addEventListener('close', ({ code }) => {
+      for (const { reject } of this.pending.values()) reject(new Error('CDP disconnected (' + code + ')'));
+      this.pending.clear();
+    });
     this.ws.addEventListener('message', (event) => {
       const msg = JSON.parse(String(event.data));
       if (msg.id && this.pending.has(msg.id)) {
@@ -90,6 +95,7 @@ class CdpClient {
   }
   async send(method, params = {}) {
     await this.ready;
+    if (this.ws.readyState !== WebSocket.OPEN) throw new Error('CDP disconnected before ' + method);
     const id = this.nextId++;
     this.ws.send(JSON.stringify({ id, method, params }));
     return new Promise((resolve, reject) => {
@@ -261,6 +267,21 @@ function installPetMock(pack, mac = false) {
       await warm();
       const label = () => canvas.getAttribute('aria-label');
       const wearing = member => check(label() === member + '戴着耳机坐在键盘和鼠标前', 'Expected headphones, got ' + label());
+      const checkHeadphonesThroughout = (color, action, play) => {
+        const stroke = ctx.stroke;
+        const wornFrames = new Set();
+        const first = frames;
+        ctx.stroke = function (...args) {
+          if (this.strokeStyle === color) wornFrames.add(frames);
+          return stroke.apply(this, args);
+        };
+        try {
+          play();
+        } finally {
+          ctx.stroke = stroke;
+        }
+        check(frames > first && wornFrames.size === frames - first, 'Headphones disappeared during ' + action);
+      };
       const checkPhoneIdle = (member, headphoneStroke) => {
         emit('pet-input', { kind: 'activity' });
         tick(118000);
@@ -268,23 +289,28 @@ function installPetMock(pack, mac = false) {
         music(true);
         tick(1999);
         check(label() === member + '正在听歌', 'Missing rhythm before phone idle');
-        const stroke = ctx.stroke;
-        const wornFrames = new Set();
-        ctx.stroke = function (...args) {
-          if (this.strokeStyle === headphoneStroke) wornFrames.add(frames);
-          return stroke.apply(this, args);
-        };
-        const first = frames;
-        tick(1);
-        check(label().includes('玩手机'), 'Music changed phone idle deadline, got ' + label());
-        music(false);
-        tick(5000);
-        check(label().includes('玩手机'), 'Phone idle stopped early');
-        emit('pet-input', { kind: 'activity' });
-        tick(700);
-        ctx.stroke = stroke;
-        check(frames > first && wornFrames.size === frames - first, 'Headphones disappeared during phone idle or exit');
+        checkHeadphonesThroughout(headphoneStroke, 'phone idle or exit', () => {
+          tick(1);
+          check(label().includes('玩手机'), 'Music changed phone idle deadline, got ' + label());
+          music(false);
+          tick(5000);
+          check(label().includes('玩手机'), 'Phone idle stopped early');
+          emit('pet-input', { kind: 'activity' });
+          tick(700);
+        });
         wearing(member);
+      };
+      const checkPartnerAction = (id, name, color, member) => {
+        checkHeadphonesThroughout(color, id, () => {
+          emit('pet-interact', id);
+          tick(1650);
+          check(label().includes(name), 'Headphones delayed ' + id);
+          emit('pet-input', { kind: 'activity' });
+          tick(1800);
+          check(label().includes(name), 'Activity interrupted ' + id + ' during departure');
+          tick(1200);
+          wearing(member);
+        });
       };
       // Phone and fishing alternate. Interrupt fishing while taking off the headphones.
       const interruptFishing = member => {
@@ -1110,6 +1136,7 @@ function installPetMock(pack, mac = false) {
       tick(4000);
       wearing('一二');
       check(cables > 0, 'EarPods were not put back on after head stack');
+      checkPartnerAction('cheekKiss', '亲亲', '#a3aaba', '一二');
       checkPhoneIdle('一二', '#a3aaba');
       interruptFishing('一二');
       tick(121000);
@@ -1283,6 +1310,8 @@ function installPetMock(pack, mac = false) {
       tick(2200);
       wearing('布布');
 
+      checkPartnerAction('nuzzle', '贴贴', '#2c2f37', '布布');
+
       interruptFishing('布布');
       checkPhoneIdle('布布', '#2c2f37');
 
@@ -1296,7 +1325,7 @@ function installPetMock(pack, mac = false) {
       }
       const triggerRandomStack = () => {
         emit('pet-input', { kind: 'activity' });
-        Math.random = () => 0.49; // Pass the shared roll and pick headStack in [8/17, 10/17).
+        Math.random = () => 0.49; // Pass the shared roll and pick Bubu's headStack in [8/19, 10/19).
         tick(24999);
         wearing('布布');
         tick(1);
@@ -1332,8 +1361,19 @@ function installPetMock(pack, mac = false) {
       check(label().includes('叠叠乐'), 'Activity interrupted the peek');
       tick(2500);
       check(label() === '布布坐在键盘和鼠标前', 'Head stack ignored disabled headphones');
+      emit('pet-interact', 'nuzzle');
+      tick(1650);
+      check(label().includes('贴贴'), 'Bubu did not start the nuzzle');
+      emit('pet-interact', 'tea');
+      emit('pet-interact', 'cookie');
+      tick(1510);
+      check(label().includes('贴贴'), 'A queued action interrupted the nuzzle');
+      tick(1500);
+      check(label().includes('吃饼干'), 'Nuzzle did not play the last queued action');
+      tick(6700); // Include the cookie's 720 ms exit before testing keyboard input.
+      check(label() === '布布坐在键盘和鼠标前', 'Queued action did not release the desk');
       emit('pet-input', { kind: 'backgroundKey', code: 'KeyA', down: true });
-      check(document.querySelector('#key-projections').childElementCount > 0, 'Head stack kept keyboard locked');
+      check(document.querySelector('#key-projections').childElementCount > 0, 'Queued action kept keyboard locked');
       emit('pet-input', { kind: 'backgroundKey', code: 'KeyA', down: false });
       emit('pet-preferences', prefs);
       tick(2200);
@@ -2113,6 +2153,12 @@ async function runTests(port, baseUrl) {
       const builtinInteractVisible = !document.querySelector('#interact-trigger').hidden;
       const builtinTheme = document.documentElement.dataset.theme;
       const builtinSwitch = document.querySelector('#switch-character').textContent;
+      const partner = document.querySelector('#partner-interact');
+      if (partner?.dataset.interact !== 'cheekKiss' || partner.textContent !== '亲亲') throw new Error('Missing kiss on Yier');
+      window.__menuMock.state.character = '布布';
+      window.__menuMock.emit('pet-preferences', { character: '布布' });
+      await new Promise((r) => setTimeout(r, 80));
+      if (partner.dataset.interact !== 'nuzzle' || partner.textContent !== '贴贴') throw new Error('Missing nuzzle on Bubu');
       // Pending handoff updates switch target and survives pet-preferences broadcasts.
       window.__menuMock.state = {
         ...window.__menuMock.state,

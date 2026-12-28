@@ -183,6 +183,7 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
   const emit = (name, payload) => handlers[name]({ payload });
   const confirmations = [];
   const monitors = [];
+  const teamStates = [];
   window.__TAURI__ = {
     window: { getCurrentWindow: () => ({ listen: async (key, handler) => { handlers[key] = handler; } }) },
     core: { async invoke(command, args) {
@@ -191,6 +192,12 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
         codex: { active: 0, pending: 0 }, claude: { active: 0, pending: 0 }, notice: null,
       };
       if (command === 'set_music_monitor') monitors.push(args);
+      if (command === 'set_pet_team_active') {
+        teamStates.push({
+          active: Boolean(args?.active),
+          partnerPresent: Boolean(args?.partnerPresent ?? args?.active),
+        });
+      }
       if (command === 'get_pet_settings') {
         await startup;
         return { preferences: prefs, sceneTop: 50, musicAvailable: true, lowPowerMode: mac ? false : undefined,
@@ -442,6 +449,117 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
         send('resume', true, 1, 'tea');
         tick(1000);
         wearing('布布');
+
+        // Manual solo work actions and 90s manual partner help work without any AI tool enabled.
+        send(null, false, 0, 'none', false);
+        emit('pet-interact', 'aiThink');
+        tick(500);
+        check(label().includes('托腮思考'), 'Manual aiThink did not play without AI tools: ' + label());
+        tick(4100);
+        wearing('布布');
+
+        // aiThink starts the three-minute short-idle cooldown. Let it expire before testing the pair.
+        advanceTeamCooldown();
+        teamStates.length = 0;
+        // Force the next eligible random action to be tea.
+        Math.random = () => 0;
+        emit('pet-partner-help', true);
+        check(teamStates.at(-1)?.active === true && teamStates.at(-1)?.partnerPresent === true,
+          'Manual partner help did not report active + present team state');
+        tick(5300);
+        check(label().includes('布布正在和伙伴协作打字'), 'Manual partner help did not enter working: ' + label());
+        // Pair-only menu actions (headStack / nuzzle / cheekKiss) are blocked while both bears are on screen.
+        emit('pet-interact', 'headStack');
+        emit('pet-interact', 'nuzzle');
+        tick(200);
+        check(label().includes('布布正在和伙伴协作打字'), 'Pair action interrupted duo collaboration: ' + label());
+        // Stray AI status with tools disabled must not interrupt manual partner help.
+        send(null, false, 0, 'none', false);
+        tick(800);
+        check(label().includes('布布正在和伙伴协作打字'), 'Disabled AI status interrupted manual partner help');
+        // 40s, 60s, 80s trigger teamReview (and NO random actions trigger at 25-45s or later); 90s triggers teamHighFive then exit.
+        tick(34100); // ~40.4s
+        check(label().includes('协作思考'), 'Manual partner help missed 40s teamReview: ' + label());
+        tick(2000);
+        check(label().includes('协作打字'), 'Manual partner help did not resume working after 40s review');
+        tick(18000); // ~60.4s
+        check(label().includes('协作思考'), 'Manual partner help missed 60s teamReview: ' + label());
+        tick(2000);
+        check(label().includes('协作打字'), 'Manual partner help did not resume working after 60s review');
+        tick(18000); // ~80.4s
+        check(label().includes('协作思考'), 'Manual partner help missed 80s teamReview: ' + label());
+        tick(2000);
+        check(label().includes('协作打字'), 'Manual partner help did not resume working after 80s review');
+        tick(8000); // ~90.4s
+        check(label().includes('击掌庆祝'), 'Manual partner help missed 90s teamHighFive: ' + label());
+        check(teamStates.at(-1)?.active === false && teamStates.at(-1)?.partnerPresent === true,
+          '90s high-five should clear leave label while keeping partnerPresent true');
+        tick(2000);
+        check(label().includes('蹬桌下班'), 'Manual partner help did not transition to exit after high-five');
+        emit('pet-interact', 'headStack');
+        emit('pet-interact', 'nuzzle');
+        check(label().includes('蹬桌下班'), 'Pair action interrupted guest exit');
+        tick(2800);
+        check(teamStates.at(-1)?.active === false && teamStates.at(-1)?.partnerPresent === false,
+          'Partner exit did not clear partnerPresent');
+        wearing('布布');
+        // A random action hidden by the pair would have restarted the cooldown and blocked this tea.
+        for (let elapsed = 0; elapsed < 45000 && !label().includes('喝热茶'); elapsed += 500) tick(500);
+        check(label().includes('喝热茶'), 'Expected the first random tea after collaboration, got ' + label());
+        Math.random = () => 0.9;
+        tick(8000);
+        wearing('布布');
+
+        // Manual partner leave skips teamHighFive and exits directly.
+        teamStates.length = 0;
+        emit('pet-partner-help', true);
+        check(teamStates.at(-1)?.active === true && teamStates.at(-1)?.partnerPresent === true,
+          'Second manual partner help did not report active state');
+        tick(6000);
+        check(label().includes('协作打字'), 'Second manual partner help did not enter working');
+        emit('pet-partner-help', false);
+        check(teamStates.at(-1)?.active === false && teamStates.at(-1)?.partnerPresent === true,
+          'Manual partner leave should clear active while partner is still exiting');
+        tick(100);
+        check(label().includes('蹬桌下班') && !label().includes('击掌庆祝'), 'Manual partner leave must skip high-five: ' + label());
+        tick(2800);
+        check(teamStates.at(-1)?.active === false && teamStates.at(-1)?.partnerPresent === false,
+          'Manual partner leave did not clear partnerPresent after exit');
+        wearing('布布');
+
+        // Partner help and solo actions share one last-request-wins queue during locked actions.
+        emit('pet-interact', 'nuzzle');
+        tick(1200);
+        emit('pet-interact', 'tea');
+        emit('pet-partner-help', true);
+        tick(3200);
+        check(label().includes('贴贴'), 'Queued help interrupted nuzzle');
+        tick(200);
+        check(label().includes('准备协作') && teamStates.at(-1)?.active,
+          'Help did not replace queued tea after nuzzle: ' + label());
+        tick(5200);
+        check(label().includes('协作打字'), 'Queued help did not start working');
+        emit('pet-partner-help', false);
+        tick(2800);
+        wearing('布布');
+
+        emit('pet-interact', 'nuzzle');
+        tick(1200);
+        emit('pet-partner-help', true);
+        emit('pet-interact', 'tea');
+        tick(3500);
+        check(label().includes('喝热茶'), 'Tea did not replace queued help: ' + label());
+        tick(8000);
+        wearing('布布');
+
+        await switchTo('yier');
+        tick(3500);
+        check(label().includes('交接给一二'), 'Expected handoff before queuing help: ' + label());
+        emit('pet-partner-help', true);
+        for (let elapsed = 0; elapsed < 5000 && label().includes('交接给一二'); elapsed += 100) tick(100);
+        check(label().includes('一二正在和伙伴准备协作'), 'Help lost during handoff: ' + label());
+        tick(5300);
+        check(label().includes('一二正在和伙伴协作打字'), 'New host did not start working: ' + label());
         return frames;
       }
 
@@ -2284,12 +2402,54 @@ async function runTests(port, baseUrl) {
       const builtinInteractVisible = !document.querySelector('#interact-trigger').hidden;
       const builtinTheme = document.documentElement.dataset.theme;
       const builtinSwitch = document.querySelector('#switch-character').textContent;
+      const partnerHelp = document.querySelector('#partner-help');
+      const builtinHelpLabel = partnerHelp?.textContent;
+      const builtinHelpAction = partnerHelp?.dataset.action;
+      if (partnerHelp?.hidden || builtinHelpLabel !== '让布布帮忙' || builtinHelpAction !== 'partnerHelp') {
+        throw new Error('Unexpected builtin partner-help button: ' + builtinHelpLabel + '/' + builtinHelpAction);
+      }
+      const workItems = [...document.querySelectorAll('#submenu-work [data-interact]')].map(el => el.dataset.interact);
+      if (workItems.join(',') !== 'aiThink,aiType,aiRaise,aiCelebrate,aiCrazy') {
+        throw new Error('Unexpected work submenu actions: ' + workItems.join(','));
+      }
+      const headStack = document.querySelector('#head-stack-interact');
       const partner = document.querySelector('#partner-interact');
       if (partner?.dataset.interact !== 'cheekKiss' || partner.textContent !== '亲亲') throw new Error('Missing kiss on Yier');
+      if (headStack?.disabled || partner.disabled) throw new Error('Pair actions should be enabled in solo mode');
+      window.__menuMock.state.teamActive = true;
+      window.__menuMock.state.partnerPresent = true;
+      window.__menuMock.emit('pet-team-state', true);
+      await new Promise((r) => setTimeout(r, 80));
+      if (partnerHelp.textContent !== '让布布先撤' || partnerHelp.dataset.action !== 'partnerLeave') {
+        throw new Error('Partner help button did not flip to leave on Yier: ' + partnerHelp.textContent);
+      }
+      if (!headStack.disabled || !partner.disabled || headStack.getAttribute('aria-disabled') !== 'true'
+        || partner.getAttribute('aria-disabled') !== 'true') {
+        throw new Error('Pair actions (headStack / cheekKiss) must be disabled while partner is present');
+      }
+      const beforeDisabledClick = window.__menuMock.closedActions.length;
+      headStack.click();
+      partner.click();
+      await new Promise((r) => setTimeout(r, 40));
+      if (window.__menuMock.closedActions.length !== beforeDisabledClick) {
+        throw new Error('Disabled pair actions must not dispatch menu clicks');
+      }
       window.__menuMock.state.character = '布布';
       window.__menuMock.emit('pet-preferences', { character: '布布' });
       await new Promise((r) => setTimeout(r, 80));
       if (partner.dataset.interact !== 'nuzzle' || partner.textContent !== '贴贴') throw new Error('Missing nuzzle on Bubu');
+      if (!headStack.disabled || !partner.disabled) throw new Error('Pair actions must stay disabled on Bubu while partner is present');
+      if (partnerHelp.textContent !== '让一二先撤' || partnerHelp.dataset.action !== 'partnerLeave') {
+        throw new Error('Partner help button did not flip to Yier leave on Bubu: ' + partnerHelp.textContent);
+      }
+      window.__menuMock.state.teamActive = false;
+      window.__menuMock.state.partnerPresent = false;
+      window.__menuMock.emit('pet-team-state', false);
+      await new Promise((r) => setTimeout(r, 80));
+      if (partnerHelp.textContent !== '让一二帮忙' || partnerHelp.dataset.action !== 'partnerHelp') {
+        throw new Error('Partner help button did not revert on Bubu: ' + partnerHelp.textContent);
+      }
+      if (headStack.disabled || partner.disabled) throw new Error('Pair actions did not re-enable after partner left');
       // Pending handoff updates switch target and survives pet-preferences broadcasts.
       window.__menuMock.state = {
         ...window.__menuMock.state,
@@ -2326,6 +2486,8 @@ async function runTests(port, baseUrl) {
       });
       await new Promise((r) => setTimeout(r, 80));
       const zeroInteractHidden = document.querySelector('#interact-trigger').hidden;
+      const zeroPartnerHelpHidden = document.querySelector('#partner-help').hidden;
+      if (!zeroPartnerHelpHidden) throw new Error('External pack must hide builtin partner-help item');
       const zeroTheme = document.documentElement.dataset.theme;
       const zeroSwitch = document.querySelector('#switch-character').textContent;
       const zeroFit = window.__menuMock.fitCalls.at(-1);

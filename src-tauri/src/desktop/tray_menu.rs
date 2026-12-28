@@ -37,6 +37,16 @@ pub(super) fn exclusive_interact_label(character: Character) -> &'static str {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(super) fn partner_help_label(character: Character, team_active: bool) -> &'static str {
+    match (character, team_active) {
+        (Character::一二, false) => "让布布帮忙",
+        (Character::一二, true) => "让布布先撤",
+        (Character::布布, false) => "让一二帮忙",
+        (Character::布布, true) => "让一二先撤",
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) fn click_through_label(enabled: bool) -> &'static str {
     if enabled {
         "关闭鼠标穿透"
@@ -83,6 +93,16 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
 
     if meta.is_builtin {
         let character = Character::from_selection(&meta.selection).unwrap_or_default();
+        let team_active = desktop.team_active.load(Ordering::Relaxed);
+        let partner_present = desktop.partner_present.load(Ordering::Relaxed);
+        let partner_help = item(
+            if team_active {
+                "partner-leave"
+            } else {
+                "partner-help"
+            },
+            partner_help_label(character, team_active),
+        )?;
         let exclusive_interact = item("interact-exclusive", exclusive_interact_label(character))?;
         let eat_menu = SubmenuBuilder::new(app, "吃点啥")
             .text("interact-noodle", "吃泡面")
@@ -94,22 +114,47 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
             .text("interact-boba", "喝珍珠奶茶")
             .text("interact-cola", "喝可乐")
             .build()?;
+        let head_stack = MenuItem::with_id(
+            app,
+            "interact-head-stack",
+            "叠叠乐",
+            !partner_present,
+            None::<&str>,
+        )?;
         let partner_action = match character {
-            Character::布布 => item("interact-nuzzle", "贴贴")?,
-            Character::一二 => item("interact-cheek-kiss", "亲亲")?,
+            Character::布布 => MenuItem::with_id(
+                app,
+                "interact-nuzzle",
+                "贴贴",
+                !partner_present,
+                None::<&str>,
+            )?,
+            Character::一二 => MenuItem::with_id(
+                app,
+                "interact-cheek-kiss",
+                "亲亲",
+                !partner_present,
+                None::<&str>,
+            )?,
         };
         let do_menu = SubmenuBuilder::new(app, "做点啥")
-            .text("interact-head-stack", "叠叠乐")
-            .items(&[&partner_action])
+            .items(&[&head_stack, &partner_action])
             .text("interact-cheek-rub", "揉脸")
             .text("interact-stretch", "伸懒腰")
             .text("interact-whistle", "吹口哨")
             .items(&[&exclusive_interact])
             .build()?;
-        let interact_menu = SubmenuBuilder::new(app, "互动")
-            .items(&[&eat_menu, &drink_menu, &do_menu])
+        let work_menu = SubmenuBuilder::new(app, "工作态")
+            .text("interact-ai-think", "托腮思考")
+            .text("interact-ai-type", "专注敲键")
+            .text("interact-ai-raise", "举爪提醒")
+            .text("interact-ai-celebrate", "开心庆祝")
+            .text("interact-ai-crazy", "懊恼抓狂")
             .build()?;
-        builder = builder.items(&[&interact_menu]);
+        let interact_menu = SubmenuBuilder::new(app, "互动")
+            .items(&[&eat_menu, &drink_menu, &do_menu, &work_menu])
+            .build()?;
+        builder = builder.items(&[&partner_help, &interact_menu]);
     } else if !meta.menu_actions.is_empty() {
         let mut sub = SubmenuBuilder::new(app, "互动");
         for action in &meta.menu_actions {
@@ -191,6 +236,8 @@ pub(super) fn menu_action_for_id(
     Some(match id {
         "settings" => MenuAction::Settings,
         "switch-character" => MenuAction::SwitchCharacter,
+        "partner-help" => MenuAction::PartnerHelp,
+        "partner-leave" => MenuAction::PartnerLeave,
         "interact-noodle" => MenuAction::Interact(PetInteraction::Noodle),
         "interact-drumstick" => MenuAction::Interact(PetInteraction::Drumstick),
         "interact-cookie" => MenuAction::Interact(PetInteraction::Cookie),
@@ -200,6 +247,11 @@ pub(super) fn menu_action_for_id(
         "interact-cheek-rub" => MenuAction::Interact(PetInteraction::CheekRub),
         "interact-stretch" => MenuAction::Interact(PetInteraction::Stretch),
         "interact-whistle" => MenuAction::Interact(PetInteraction::Whistle),
+        "interact-ai-think" => MenuAction::Interact(PetInteraction::AiThink),
+        "interact-ai-type" => MenuAction::Interact(PetInteraction::AiType),
+        "interact-ai-raise" => MenuAction::Interact(PetInteraction::AiRaise),
+        "interact-ai-celebrate" => MenuAction::Interact(PetInteraction::AiCelebrate),
+        "interact-ai-crazy" => MenuAction::Interact(PetInteraction::AiCrazy),
         "interact-head-stack" => MenuAction::Interact(PetInteraction::HeadStack),
         "interact-cheek-kiss" if character == Character::一二 => {
             MenuAction::Interact(PetInteraction::CheekKiss)
@@ -257,6 +309,11 @@ pub enum PetInteraction {
     CheekRub,
     Stretch,
     Whistle,
+    AiThink,
+    AiType,
+    AiRaise,
+    AiCelebrate,
+    AiCrazy,
     HeadStack,
     Nuzzle,
     CheekKiss,
@@ -270,6 +327,8 @@ pub enum PetInteraction {
 pub enum MenuAction {
     Settings,
     SwitchCharacter,
+    PartnerHelp,
+    PartnerLeave,
     Interact(PetInteraction),
     InteractAction {
         #[serde(rename = "actionId")]
@@ -364,7 +423,23 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 });
             }
             MenuAction::SwitchCharacter => unreachable!(),
+            MenuAction::PartnerHelp => {
+                window.emit("pet-partner-help", true)?;
+            }
+            MenuAction::PartnerLeave => {
+                window.emit("pet-partner-help", false)?;
+            }
             MenuAction::Interact(interaction) => {
+                if desktop.partner_present.load(Ordering::Relaxed)
+                    && matches!(
+                        interaction,
+                        PetInteraction::HeadStack
+                            | PetInteraction::CheekKiss
+                            | PetInteraction::Nuzzle
+                    )
+                {
+                    return Ok(());
+                }
                 window.emit("pet-interact", interaction)?;
             }
             MenuAction::InteractAction {

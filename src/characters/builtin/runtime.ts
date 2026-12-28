@@ -2,9 +2,8 @@ import {
   drawBearScene, drawSceneChair, releaseInteractionLayers,
   type Character, type HeadHitArea, type PawMotion, type Workstation,
 } from '../../bearScene';
-import { aiAnimations, registerAiAnimations } from '../../aiMotion';
+import { aiAnimations, registerAiAnimations, type AiAction, type AiAnimation } from '../../aiMotion';
 import { startBuiltinCollaboration, type BuiltinCollaborationPose } from './collaboration';
-import { builtinAiAnimations } from '../../aiVectorActions';
 import { smoothStep } from '../../drawUtils';
 import { BEIHAI_BEAR_MODEL_ID, EARPODS_MODEL_ID, resolveAirPodsMaxColor, resolveBeihaiBearColor, type WornHeadphones } from '../../accessories';
 import { drawEntrance } from '../../entrance';
@@ -18,10 +17,8 @@ import { allocateRuntimeInstanceId } from '../runtime';
 import type {
   DeviceTheme, HitRegion, MemberFrame, MemberInfo, MemberTransitionFrame, PackRuntime,
 } from '../types';
-import { BUILTIN_BUBU_ACTIONS, BUILTIN_HANDOFFS, BUILTIN_YIER_ACTIONS } from './actions';
+import { BUILTIN_BUBU_ACTIONS, BUILTIN_HANDOFFS, BUILTIN_TIMINGS, BUILTIN_YIER_ACTIONS } from './actions';
 import { BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER, BUILTIN_PACK_ID } from './catalog';
-
-registerAiAnimations(builtinAiAnimations);
 
 // Keep the entrance and normal typing scene synchronous. Idle prefetch and
 // the first interaction share one import, including on engines without rIC.
@@ -32,11 +29,34 @@ let loading: Promise<void> | undefined;
 export function preloadBuiltinArtwork(): Promise<void> {
   return loading ??= import('./artwork').then(module => {
     artwork = module;
+    registerAiAnimations(module.builtinAiAnimations);
   }).catch(error => {
     loading = undefined;
     throw error;
   });
 }
+
+function deferredAiAnimation(id: AiAction, durationMs: number, description: string): AiAnimation {
+  return {
+    durationMs,
+    description,
+    draw(ctx, pose, character, workstation, worn, frame) {
+      const loaded = artwork?.builtinAiAnimations[id];
+      if (loaded) return loaded.draw(ctx, pose, character, workstation, worn, frame);
+      if (!loading) void preloadBuiltinArtwork().catch(console.error);
+      return drawBearScene(ctx, null, null, workstation, character, frame.facing, frame.headRub, null,
+        undefined, 1, null, false, undefined, undefined, frame.cleanFrame ?? true, worn);
+    },
+  };
+}
+
+registerAiAnimations({
+  aiThink: deferredAiAnimation('aiThink', BUILTIN_TIMINGS.aiThinkDurationMs, '正在托腮思考'),
+  aiType: deferredAiAnimation('aiType', BUILTIN_TIMINGS.aiTypeDurationMs, '正在专注敲键'),
+  aiRaise: deferredAiAnimation('aiRaise', BUILTIN_TIMINGS.aiRaiseDurationMs, '正在举爪提醒'),
+  aiCelebrate: deferredAiAnimation('aiCelebrate', BUILTIN_TIMINGS.aiCelebrateDurationMs, '正在开心庆祝'),
+  aiCrazy: deferredAiAnimation('aiCrazy', BUILTIN_TIMINGS.aiCrazyDurationMs, '正在懊恼抓狂'),
+});
 
 const fishingCycleStartMs = fishingEnterMs * fishingHandoff;
 const fishingEntryOffsetMs = 62;

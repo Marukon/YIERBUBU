@@ -503,6 +503,8 @@ pub(super) fn fit_menu_axis(anchor: f64, size: f64, start: f64, span: f64) -> f6
 #[serde(rename_all = "camelCase")]
 pub struct PetMenuState {
     paused: bool,
+    team_active: bool,
+    partner_present: bool,
     character: Character,
     selection: CharacterSelection,
     selection_version: u64,
@@ -526,6 +528,8 @@ pub fn pet_menu_state(
     let meta = resolve_active_menu_metadata(&desktop);
     Ok(PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
+        team_active: desktop.team_active.load(Ordering::Relaxed),
+        partner_present: desktop.partner_present.load(Ordering::Relaxed),
         character: Character::from_selection(&meta.selection)
             .unwrap_or_else(|| lock_unpoisoned(&desktop.file).saved.preferences.character),
         selection: meta.selection,

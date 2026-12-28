@@ -5,6 +5,8 @@ import { tauri, type CharacterSelection, type CharacterSelectionSnapshot, type P
 
 interface PetMenuState {
   paused: boolean;
+  teamActive?: boolean;
+  partnerPresent?: boolean;
   character: Character;
   selection?: CharacterSelection;
   selectionVersion?: number;
@@ -20,7 +22,7 @@ type MenuActionPayload =
   | string
   | { interact: string }
   | { interactAction: { actionId: string; selectionVersion: number } };
-type CategoryId = 'eat' | 'drink' | 'do';
+type CategoryId = 'eat' | 'drink' | 'do' | 'work';
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
 const rootMenu = document.querySelector<HTMLDivElement>('#menu-root')!;
@@ -28,7 +30,9 @@ const interactTrigger = document.querySelector<HTMLButtonElement>('#interact-tri
 const interactMenu = document.querySelector<HTMLDivElement>('#submenu-interact')!;
 const customInteractMenu = document.querySelector<HTMLDivElement>('#submenu-custom-interact')!;
 const switchCharacter = document.querySelector<HTMLButtonElement>('#switch-character')!;
+const partnerHelp = document.querySelector<HTMLButtonElement>('#partner-help')!;
 const pause = document.querySelector<HTMLButtonElement>('#pause')!;
+const headStackInteract = document.querySelector<HTMLButtonElement>('#head-stack-interact')!;
 const partnerInteract = document.querySelector<HTMLButtonElement>('#partner-interact')!;
 const exclusiveInteract = document.querySelector<HTMLButtonElement>('#exclusive-interact')!;
 
@@ -67,7 +71,7 @@ let lastMetrics: MenuLayoutMetrics = {
   level2Width: 112,
   level3Width: 126,
   width: 426,
-  height: 234,
+  height: 262,
 };
 
 function clearTimers() {
@@ -78,7 +82,7 @@ function clearTimers() {
 }
 
 function menuItems(panel: HTMLElement): HTMLButtonElement[] {
-  return [...panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].filter((el) => !el.hidden);
+  return [...panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].filter((el) => !el.hidden && !el.disabled);
 }
 
 function activeInteractPanel(): HTMLDivElement {
@@ -281,11 +285,18 @@ function scheduleCategorySwitch(category: CategoryId) {
   }, switchCategoryDelayMs);
 }
 
-function applyCharacter(character: Character) {
+function applyCharacter(character: Character, teamActive = false, partnerPresent = teamActive) {
   const isBubu = character === '布布';
+  const partner = isBubu ? '一二' : '布布';
   document.documentElement.dataset.character = character;
   document.documentElement.dataset.theme = isBubu ? 'cool' : 'warm';
-  switchCharacter.textContent = isBubu ? '让一二交班' : '让布布交班';
+  switchCharacter.textContent = `让${partner}交班`;
+  partnerHelp.textContent = teamActive ? `让${partner}先撤` : `让${partner}帮忙`;
+  partnerHelp.dataset.action = teamActive ? 'partnerLeave' : 'partnerHelp';
+  headStackInteract.disabled = partnerPresent;
+  headStackInteract.setAttribute('aria-disabled', String(partnerPresent));
+  partnerInteract.disabled = partnerPresent;
+  partnerInteract.setAttribute('aria-disabled', String(partnerPresent));
   partnerInteract.dataset.interact = isBubu ? 'nuzzle' : 'cheekKiss';
   partnerInteract.textContent = isBubu ? '贴贴' : '亲亲';
   exclusiveInteract.dataset.interact = isBubu ? 'nosePick' : 'makeup';
@@ -298,8 +309,11 @@ function applyMenuState(state: PetMenuState) {
   if (isBuiltin) {
     usingCustomInteract = false;
     hasInteractSubmenu = true;
+    partnerHelp.hidden = false;
     interactTrigger.hidden = false;
-    applyCharacter(state.character);
+    const teamActive = Boolean(state.teamActive);
+    const partnerPresent = Boolean(state.partnerPresent ?? teamActive);
+    applyCharacter(state.character, teamActive, partnerPresent);
     if (state.switchLabel) switchCharacter.textContent = state.switchLabel;
     if (state.theme) document.documentElement.dataset.theme = state.theme;
     return;
@@ -308,6 +322,7 @@ function applyMenuState(state: PetMenuState) {
   delete document.documentElement.dataset.character;
   document.documentElement.dataset.theme = state.theme === 'cool' ? 'cool' : 'warm';
   switchCharacter.textContent = state.switchLabel || '切换搭档';
+  partnerHelp.hidden = true;
 
   const actions = state.menuActions ?? [];
   usingCustomInteract = true;
@@ -462,6 +477,7 @@ for (const panel of categoryPanels.values()) {
   });
   for (const item of panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) {
     item.addEventListener('click', () => {
+      if (item.disabled) return;
       if (item.dataset.interact) dismiss({ interact: item.dataset.interact });
     });
   }
@@ -580,6 +596,9 @@ void currentWindow?.listen<PetPreferences>('pet-preferences', () => {
   if (!usingCustomInteract) void refresh().catch(console.error);
 }).catch(console.error);
 void currentWindow?.listen<CharacterSelectionSnapshot>('pet-character-selection', () => {
+  void refresh().catch(console.error);
+}).catch(console.error);
+void currentWindow?.listen('pet-team-state', () => {
   void refresh().catch(console.error);
 }).catch(console.error);
 void currentWindow?.listen<boolean>('pet-menu-layout', ({ payload }) => {

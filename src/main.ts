@@ -279,11 +279,11 @@ async function startBearScene(
     applySceneOpacity();
   }
 
-  function stopAiForLowPower(): void {
-    const hadTeam = teamSession !== null;
-    endTeam();
+  function stopAiReactions(): void {
+    const hadAiTeam = teamSession !== null && teamSource === 'ai';
+    if (hadAiTeam) endTeam();
     stopAiAction();
-    if (hadTeam && !isHidden()) render();
+    if (hadAiTeam && !isHidden()) render();
   }
 
   if (tauri) {
@@ -294,7 +294,7 @@ async function startBearScene(
       await petWindow?.listen<boolean>('pet-low-power', ({ payload }) => {
         powerEvent = true;
         lowPowerMode = payload;
-        if (lowPowerMode) stopAiForLowPower();
+        if (lowPowerMode) stopAiReactions();
         cadence.reset();
       }).catch(console.error);
       const settings = await core.invoke<PetSettings>('get_pet_settings');
@@ -374,6 +374,10 @@ async function startBearScene(
 
   const restoreExternal = startupSelection && startupSelection.packId !== BUILTIN_PACK_ID;
   let teamSession: CollaborationSession | null = null;
+  let teamSource: 'ai' | 'manual' | null = null;
+  let pendingPartnerHelp = false;
+  let reportedTeamActive = false;
+  let reportedPartnerPresent = false;
   let teamDescription = '';
   let pendingAiAfterTeam: string | null = null;
   let entranceStartedAt: number | null = isHidden() || restoreExternal || !actionRegistry.planEntrance().animate
@@ -613,7 +617,8 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || teamSession !== null) return;
+    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null
+      || teamSession !== null || pendingPartnerHelp) return;
 
     if (activeVectorRuntime) {
       // While a timeline is playing drawFrame evaluates new deadlines itself.
@@ -785,9 +790,12 @@ async function startBearScene(
     let fishing = idle.fishingMotionAt(now);
     let deskIdle = idle.deskPoseAt(now, character);
     // 退场或角色交接结束后先执行最后一次点播，避免在两个动作之间戴回耳机或吞掉交班途中的点击。
-    if (!idle.active && !idle.exit && !headphones.isTransitioning()) {
-      const kind = interactions.takeBuiltin(character, actionRegistry);
-      if (kind) {
+    if (!idle.active && !idle.exit && !headphones.isTransitioning() && !interactions.switching(character)) {
+      const kind = pendingPartnerHelp ? 'partnerHelp' : interactions.takeBuiltin(character, actionRegistry);
+      if (kind === 'partnerHelp') {
+        pendingPartnerHelp = false;
+        if (!startPartnerHelpSession(now)) syncTeamActive();
+      } else if (kind) {
         idle.lastActivityAt = now;
         if (requestStartIdle(kind, now, true)) {
           scheduleIdleTick(now);
@@ -827,6 +835,8 @@ async function startBearScene(
         deskIdle = idle.deskPoseAt(now, character);
         scheduleMotion();
       }
+    } else if (teamSession) {
+      syncTeamActive();
     }
     // Resolve idle exits and queued actions before applying deferred headphone preferences.
     // This may be the last scheduled frame after waking from a long idle.
@@ -947,15 +957,42 @@ async function startBearScene(
     updateSceneLabel();
   }
 
+  function syncTeamActive(): void {
+    const active = pendingPartnerHelp
+      || (teamSession !== null && !teamSession.isStopping && !teamSession.isFinishing);
+    const present = pendingPartnerHelp || teamSession !== null;
+    if (reportedTeamActive === active && reportedPartnerPresent === present) return;
+    reportedTeamActive = active;
+    reportedPartnerPresent = present;
+    void tauri?.core.invoke('set_pet_team_active', { active, partnerPresent: present }).catch(() => {});
+  }
+
+  function startPartnerHelpSession(now: number): boolean {
+    const session = runtimeHost.startCollaboration('partnerHelp', now);
+    if (!session) return false;
+    teamSession = session;
+    teamSource = 'manual';
+    pendingAiAfterTeam = null;
+    scheduleIdleTick(now);
+    syncTeamActive();
+    return true;
+  }
+
   function endTeam(now = performance.now()): void {
-    if (!teamSession) return;
+    pendingPartnerHelp = false;
+    if (!teamSession) {
+      syncTeamActive();
+      return;
+    }
     teamSession = null;
+    teamSource = null;
     // Hiding or switching the pet can skip the animated exit.
     runtimeHost.releaseLayers(false);
     teamDescription = '';
     pendingAiAfterTeam = null;
     idle.lastActivityAt = now;
     updateSceneLabel();
+    syncTeamActive();
   }
 
   function updateCharacterSwitch(now: number): void {
@@ -1073,7 +1110,8 @@ async function startBearScene(
     }
     // Character switches and rest reminders use the latest state in drawFrame.
     if (readyAction?.kind !== 'idle' || isHidden() || exitStartedAt !== null || pendingExit
-      || interactions.switching(character) || rest.current) return;
+      || interactions.switching(character) || rest.current
+      || teamSession !== null || pendingPartnerHelp) return;
     if (readyAction.manual) {
       stopCheekPinch(true);
       // resetInput would synchronously render again before startIdle establishes the blocker.
@@ -1090,7 +1128,8 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || pendingExit || teamSession !== null) return;
+    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || pendingExit
+      || teamSession !== null || pendingPartnerHelp) return;
 
     const now = performance.now();
     if (activeVectorRuntime) {
@@ -1175,7 +1214,7 @@ async function startBearScene(
     if (team !== (event.type === 'pet-ai-team-action') || (!team && activeVectorRuntime)) return;
     const now = performance.now();
     if (team) {
-      if (reducedMotion.matches || lowPowerMode || !inputEnabled || isHidden() || pendingExit
+      if (reducedMotion.matches || lowPowerMode || !inputEnabled || isHidden() || pendingExit || pendingPartnerHelp
         || exitStartedAt !== null || entranceStartedAt !== null || interactions.switching(character) || headphones.isTransitioning()) return;
       if (!teamSession || teamSession.isStopping) {
         if (rest.current !== null || music.active || isInteractionBlocked() || headRub.amount
@@ -1187,8 +1226,12 @@ async function startBearScene(
         clearKeyProjections();
         clearMouseClickEffects();
         teamSession = session;
+        teamSource = 'ai';
         pendingAiAfterTeam = null;
+        scheduleIdleTick(now);
+        syncTeamActive();
       } else if (!teamSession.request(requested, now)) return;
+      else syncTeamActive();
       event.preventDefault();
       render();
       scheduleMotion();
@@ -1228,26 +1271,73 @@ async function startBearScene(
       stopAiAction();
     });
     canvas.addEventListener('pet-ai-team-stop', (event) => {
-      if (teamSession) {
+      if (teamSession && teamSource === 'ai') {
         if ((event as CustomEvent).detail?.reason === 'disabled') endTeam();
-        else teamSession.stop(performance.now());
+        else {
+          teamSession.stop(performance.now());
+          syncTeamActive();
+        }
         render();
         scheduleMotion();
       }
     });
     reducedMotion.addEventListener('change', () => {
-      if (reducedMotion.matches) {
-        const hadTeam = teamSession !== null;
-        endTeam();
-        stopAiAction();
-        if (hadTeam && !isHidden()) render();
-      }
+      if (reducedMotion.matches) stopAiReactions();
     });
+  }
+
+  function triggerPartnerHelp(start: boolean): void {
+    const now = performance.now();
+    if (!start) {
+      const wasPending = pendingPartnerHelp;
+      pendingPartnerHelp = false;
+      let changed = wasPending;
+      if (teamSession && !teamSession.isStopping) {
+        teamSession.stop(now);
+        changed = true;
+      }
+      syncTeamActive();
+      if (wasPending && !teamSession) scheduleIdleTick(now);
+      if (changed) {
+        render();
+        scheduleMotion();
+      }
+      return;
+    }
+    if (exitStartedAt !== null || pendingExit || isHidden() || activeVectorRuntime || vectorPointerGesture) return;
+    if (pendingPartnerHelp || (teamSession && !teamSession.isStopping && !teamSession.isFinishing)) return;
+    if (interactions.switching(character) || interactionMode() === 'locked') {
+      // Share the menu queue without pausing the current action's completion timer.
+      interactions.deferAction('partnerHelp');
+      return;
+    }
+    endEntrance(now);
+    if (teamSession) endTeam(now);
+    rest.finish(now);
+    idle.lastActivityAt = now;
+    stopHeadRub();
+    stopCheekPinch(true);
+    clearInput(true, true);
+    interactions.clearQueue();
+    headphones.cancelPendingIdle(now);
+    idle.reset();
+    if (headphones.isTransitioning()) {
+      pendingPartnerHelp = true;
+      scheduleIdleTick(now);
+      syncTeamActive();
+      updateSceneLabel();
+    } else if (!startPartnerHelpSession(now)) {
+      return;
+    }
+    render();
+    scheduleMotion();
   }
 
   function triggerInteraction(kind: string): void {
     if (exitStartedAt !== null || pendingExit || isHidden()
       || vectorPointerGesture) return;
+    if ((teamSession !== null || pendingPartnerHelp)
+      && (kind === 'headStack' || kind === 'cheekKiss' || kind === 'nuzzle')) return;
     const handoff = activeVectorRuntime ? !!vectorHandoff : interactions.switching(character);
     if (!activeVectorRuntime && handoff && !isShortIdle(kind)) return;
     const binding = interactions.request(kind, actionRegistry, handoff, interactionMode() === 'locked');
@@ -2144,7 +2234,7 @@ async function startBearScene(
     void petWindow.listen<PetPreferences>('pet-preferences', ({ payload }) => {
       if (payload.powerSaving !== undefined && payload.powerSaving !== lowPowerMode) {
         lowPowerMode = payload.powerSaving;
-        if (lowPowerMode) stopAiForLowPower();
+        if (lowPowerMode) stopAiReactions();
         cadence.reset();
         music.reschedule(lowPowerMode);
         if (idle.active) scheduleIdleTick(performance.now());
@@ -2228,6 +2318,9 @@ async function startBearScene(
         return;
       }
       if (payload.version === activation.version) triggerInteraction(payload.actionId);
+    });
+    void petWindow.listen<boolean>('pet-partner-help', ({ payload }) => {
+      triggerPartnerHelp(Boolean(payload));
     });
     void petWindow.listen('pet-exit', () => {
       if (exitStartedAt !== null || pendingExit) return;

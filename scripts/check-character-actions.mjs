@@ -542,12 +542,20 @@ for (let mask = 0; mask < 8; mask++) {
   assert.equal(reg.pickWeightedRandomAction(() => 16 / 19).action.id, 'cheekKiss');
   assert.equal(Boolean(reg.findMenuAction('makeup')), true);
   assert.equal(Boolean(reg.findMenuAction('nosePick')), false);
-  assert.deepEqual(reg.menuActions().slice(-6).map(m => m.id), ['headStack', 'cheekRub', 'stretch', 'whistle', 'cheekKiss', 'makeup']);
+  const workIds = ['aiThink', 'aiType', 'aiRaise', 'aiCelebrate', 'aiCrazy'];
+  assert.deepEqual(
+    reg.menuActions().slice(-11).map(m => m.id),
+    ['headStack', 'cheekRub', 'stretch', 'whistle', ...workIds, 'cheekKiss', 'makeup'],
+  );
   checkRandomHeadStack();
   // Menu-only items must not be in random pool; cookie is in both menu and random pool
   assert.equal(Boolean(reg.findMenuAction('noodle')), true);
   assert.equal(Boolean(reg.findMenuAction('drumstick')), true);
   assert.equal(Boolean(reg.findMenuAction('cookie')), true);
+  for (const id of workIds) {
+    assert.equal(Boolean(reg.findMenuAction(id)), true, `Missing work menu action ${id}`);
+    assert.equal(reg.index.random.some((r) => r.action.id === id), false, `Work action ${id} must not enter random pool`);
+  }
   assert.equal(reg.index.random.some((r) => r.action.id === 'noodle' || r.action.id === 'drumstick'), false);
   assert.equal(reg.index.random.some((r) => r.action.id === 'cookie'), true);
   // Rest reminder & lifecycle
@@ -570,7 +578,10 @@ for (let mask = 0; mask < 8; mask++) {
   assert.equal(host.deviceTheme.id, 'cool');
 
   const caps = summarizeMemberCapabilities(builtin.members[1]);
-  assert.deepEqual(caps.menuActions.slice(-6).map(m => m.id), ['headStack', 'cheekRub', 'stretch', 'whistle', 'nuzzle', 'nosePick']);
+  assert.deepEqual(
+    caps.menuActions.slice(-11).map(m => m.id),
+    ['headStack', 'cheekRub', 'stretch', 'whistle', ...workIds, 'nuzzle', 'nosePick'],
+  );
   assert.equal(reg.findMenuAction('headStack')?.label, '叠叠乐');
   assert(!caps.menuActions.some((m) => m.id === 'makeup'));
   assert(caps.supportedTriggers.includes('pointer'));
@@ -752,15 +763,17 @@ for (const kind of ['failed', 'cancel', undefined, 'command']) {
   const builtinHost = new CharacterRuntimeHost(builtinCollabRuntime, BUILTIN_MEMBER_YIER);
   assert.equal(builtinHost.canCollaborate, true);
   assert.equal(builtinHost.startCollaboration('teamCode', 0).advance(10, false, 0).pose.snapshot.guest, '布布');
+  assert.equal(builtinHost.startCollaboration('partnerHelp', 0).advance(10, false, 0).pose.snapshot.guest, '布布');
   builtinHost.selectMember(BUILTIN_MEMBER_BUBU);
   assert.equal(builtinHost.canCollaborate, true);
   assert.equal(builtinHost.startCollaboration('teamCode', 0).advance(10, false, 0).pose.snapshot.guest, '一二');
+  assert.equal(builtinHost.startCollaboration('partnerHelp', 0).advance(10, false, 0).pose.snapshot.guest, '一二');
 }
 
 // TeamSession: solo intro -> continuous working -> aligned review -> return to working -> highFive -> exiting, plus stops.
 {
   const {
-    TeamSession, teamWorkStartMs, reviewMs, highFiveMs, guestExitMs, abortShowMs, showEndMs, showFrameCount,
+    TeamSession, manualHelpSchedule, teamWorkStartMs, reviewMs, highFiveMs, guestExitMs, abortShowMs, showEndMs, showFrameCount,
   } = await loadTsModule('src/teamMotion.ts');
   const { SHOW_ENTRANCE_FRAMES } = await loadTsModule('src/entranceShowData.ts');
   assert.equal(SHOW_ENTRANCE_FRAMES.length, showFrameCount);
@@ -823,6 +836,35 @@ for (const kind of ['failed', 'cancel', undefined, 'command']) {
   assert.equal(appr.advance(teamWorkStartMs + 200 + teamRaiseDurationMs).attentionElapsedMs, null);
   assert.equal(appr.triggerHighFive(teamWorkStartMs + 3000), true);
   assert.equal(appr.advance(teamWorkStartMs + 3400).phase, 'highFive');
+
+  // Manual partner help schedule: 90s total, teamReview at 40s/60s/80s, teamHighFive + exit at 90s;
+  // manual stop skips teamHighFive cleanly.
+  assert.deepEqual(manualHelpSchedule, { reviewStartMs: 40_000, reviewIntervalMs: 20_000, durationMs: 90_000 });
+  for (const guest of ['布布', '一二']) {
+    const manual = new TeamSession(guest, 1000, manualHelpSchedule);
+    assert.equal(manual.advance(1000 + 39_999).phase, 'working');
+    assert.equal(manual.advance(1000 + 40_400).phase, 'reviewing');
+    assert.equal(manual.advance(1000 + 40_400 + reviewMs).phase, 'working');
+    assert.equal(manual.advance(1000 + 59_999).phase, 'working');
+    assert.equal(manual.advance(1000 + 60_400).phase, 'reviewing');
+    assert.equal(manual.advance(1000 + 60_400 + reviewMs).phase, 'working');
+    assert.equal(manual.advance(1000 + 79_999).phase, 'working');
+    assert.equal(manual.advance(1000 + 80_400).phase, 'reviewing');
+    assert.equal(manual.advance(1000 + 80_400 + reviewMs).phase, 'working');
+    assert.equal(manual.advance(1000 + 89_999).phase, 'working');
+    assert.equal(manual.advance(1000 + 90_400).phase, 'highFive');
+    assert.equal(manual.isHighFivePendingOrPlaying, true);
+    assert.equal(manual.advance(1000 + 90_400 + highFiveMs).phase, 'exiting');
+    assert.equal(manual.advance(1000 + 90_400 + highFiveMs + guestExitMs), null);
+  }
+  const cancelled = new TeamSession('布布', 1000, manualHelpSchedule);
+  assert.equal(cancelled.advance(1000 + 40_400).phase, 'reviewing');
+  assert.equal(cancelled.advance(1000 + 50_000).phase, 'working');
+  cancelled.stop(1000 + 50_000);
+  assert.equal(cancelled.isStopping, true);
+  assert.equal(cancelled.isHighFivePendingOrPlaying, false);
+  assert.equal(cancelled.advance(1000 + 50_500).phase, 'exiting');
+  assert.equal(cancelled.advance(1000 + 50_000 + guestExitMs), null);
 }
 
 // Cooldown on teamReview must not emit pet-ai-team-stop and kill an active teamCode;

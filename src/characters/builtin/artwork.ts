@@ -9,3 +9,4 @@ export { drawCheekKissFrame } from '../../cheekKiss';
 export { drawNuzzleFrame } from '../../nuzzle';
 export { drawMakeupFrame } from '../../makeup';
 export { drawStretchFrame } from '../../stretch';
+export { builtinAiAnimations } from '../../aiVectorActions';

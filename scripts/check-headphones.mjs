@@ -64,7 +64,7 @@ const {
 }
 
 // 1. Action classification: wear-compatible vs must-take-off
-for (const keep of ['phone', 'tea', 'boba', 'cola', 'noodle', 'drumstick', 'cookie', 'whistle', 'nosePick', 'nuzzle', 'cheekKiss']) {
+for (const keep of ['phone', 'tea', 'boba', 'cola', 'noodle', 'drumstick', 'cookie', 'whistle', 'nosePick', 'nuzzle', 'cheekKiss', 'aiThink', 'aiType', 'aiRaise', 'aiCelebrate', 'aiCrazy']) {
   assert.equal(actionRequiresHeadphonesOff(keep), false, `${keep} should keep wearing headphones`);
 }
 for (const off of ['cheekRub', 'stretch', 'headStack', 'makeup', 'fishing', 'sleep']) {

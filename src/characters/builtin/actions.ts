@@ -30,6 +30,11 @@ export const BUILTIN_TIMINGS = Object.freeze({
   whistleDurationMs: 5_200,
   makeupDurationMs: 3_560,
   nosePickDurationMs: 3_760,
+  aiThinkDurationMs: 480 + 90 * 38 + 460,
+  aiTypeDurationMs: 2_460,
+  aiRaiseDurationMs: 1_820,
+  aiCelebrateDurationMs: 220 + 80 * 12 * 2 + 260,
+  aiCrazyDurationMs: 1_775,
 });
 
 const randomTrigger = (weight: number) =>
@@ -87,6 +92,11 @@ const BUILTIN_SHARED_ACTIONS: readonly ActionRegistration[] = Object.freeze([
   menuAction('cheekRub', '揉脸', { reminder: 'start' }),
   menuAction('stretch', '伸懒腰', { reminder: 'acknowledge' }),
   menuAction('whistle', '吹口哨', { weight: 1 }),
+  menuAction('aiThink', '托腮思考', { weight: 0 }),
+  menuAction('aiType', '专注敲键', { weight: 0 }),
+  menuAction('aiRaise', '举爪提醒', { weight: 0 }),
+  menuAction('aiCelebrate', '开心庆祝', { weight: 0 }),
+  menuAction('aiCrazy', '懊恼抓狂', { weight: 0 }),
   Object.freeze({
     id: 'fishing',
     label: '摸鱼',

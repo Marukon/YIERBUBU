@@ -77,6 +77,10 @@ pub struct Desktop {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     paused: AtomicBool,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    team_active: AtomicBool,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    partner_present: AtomicBool,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     click_through: AtomicBool,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pass_through_hover: Mutex<Option<JoinHandle<()>>>,
@@ -157,6 +161,34 @@ impl Desktop {
         }
         Ok(())
     }
+}
+
+#[tauri::command]
+pub fn set_pet_team_active(
+    window: WebviewWindow,
+    active: bool,
+    partner_present: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("窗口无权更新协作状态".into());
+    }
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    {
+        let present = partner_present.unwrap_or(active) || active;
+        let app = window.app_handle();
+        let desktop = app.state::<Desktop>();
+        let active_changed = desktop.team_active.swap(active, Ordering::Relaxed) != active;
+        let present_changed = desktop.partner_present.swap(present, Ordering::Relaxed) != present;
+        if active_changed || present_changed {
+            #[cfg(target_os = "linux")]
+            let _ = tray_menu::rebuild_linux_context_menu(app, &desktop);
+            #[cfg(any(windows, target_os = "macos"))]
+            let _ = app.emit("pet-team-state", active);
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _ = (active, partner_present);
+    Ok(())
 }
 
 #[tauri::command]
@@ -375,6 +407,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         visible: AtomicBool::new(true),
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         paused: AtomicBool::new(false),
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        team_active: AtomicBool::new(false),
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        partner_present: AtomicBool::new(false),
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         click_through: AtomicBool::new(click_through),
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

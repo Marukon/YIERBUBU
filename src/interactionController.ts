@@ -81,10 +81,12 @@ export class InteractionController {
     return pending;
   }
 
-  takeBuiltin(current: Character, registry: ActionRegistry): ShortIdleKind | undefined {
+  takeBuiltin(current: Character, registry: ActionRegistry): ShortIdleKind | 'partnerHelp' | undefined {
     if (this.switching(current) || this.deferred?.type !== 'action') return;
     const { id } = this.deferred;
     this.clearQueue();
+    // Partner help belongs to the root menu, outside the member's short-idle registry.
+    if (id === 'partnerHelp') return id;
     if (isShortIdle(id) && registry.findMenuAction(id)) return id;
   }
 }

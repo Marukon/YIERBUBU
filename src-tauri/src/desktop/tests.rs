@@ -6,7 +6,7 @@ use super::settings::{
     effective_saved_selection, AccessoryPreferenceChange, KeyboardLayout, Position, Preferences,
     RawSelectionField, RestReminder, RestReminderCondition, SavedAccessoryState, SavedSettings,
 };
-use super::tray_menu::{menu_action_for_id, PetInteraction};
+use super::tray_menu::{menu_action_for_id, partner_help_label, PetInteraction};
 use super::visibility::{normalize_pass_through_cursor, PassThroughCursor};
 use super::*;
 #[cfg(target_os = "linux")]
@@ -159,8 +159,23 @@ fn switches_character_and_round_trips_menu_action() {
     assert_eq!(Character::布布.other(), Character::一二);
     let action: MenuAction = serde_json::from_str("\"switchCharacter\"").unwrap();
     assert_eq!(action, MenuAction::SwitchCharacter);
+    let help: MenuAction = serde_json::from_str("\"partnerHelp\"").unwrap();
+    assert_eq!(help, MenuAction::PartnerHelp);
+    let leave: MenuAction = serde_json::from_str("\"partnerLeave\"").unwrap();
+    assert_eq!(leave, MenuAction::PartnerLeave);
     let interact: MenuAction = serde_json::from_str("{\"interact\":\"nosePick\"}").unwrap();
     assert_eq!(interact, MenuAction::Interact(PetInteraction::NosePick));
+    for (raw, expected) in [
+        ("aiThink", PetInteraction::AiThink),
+        ("aiType", PetInteraction::AiType),
+        ("aiRaise", PetInteraction::AiRaise),
+        ("aiCelebrate", PetInteraction::AiCelebrate),
+        ("aiCrazy", PetInteraction::AiCrazy),
+    ] {
+        let parsed: MenuAction = serde_json::from_str(&format!(r#"{{"interact":"{raw}"}}"#)).unwrap();
+        assert_eq!(parsed, MenuAction::Interact(expected));
+        assert_eq!(serde_json::to_string(&expected).unwrap(), format!("\"{raw}\""));
+    }
     let nuzzle: MenuAction = serde_json::from_str(r#"{"interact":"nuzzle"}"#).unwrap();
     assert_eq!(nuzzle, MenuAction::Interact(PetInteraction::Nuzzle));
     let kiss: MenuAction = serde_json::from_str(r#"{"interact":"cheekKiss"}"#).unwrap();
@@ -286,6 +301,10 @@ fn formats_linux_context_menu_labels() {
 fn formats_tray_click_through_labels() {
     assert_eq!(click_through_label(false), "开启鼠标穿透");
     assert_eq!(click_through_label(true), "关闭鼠标穿透");
+    assert_eq!(partner_help_label(Character::一二, false), "让布布帮忙");
+    assert_eq!(partner_help_label(Character::一二, true), "让布布先撤");
+    assert_eq!(partner_help_label(Character::布布, false), "让一二帮忙");
+    assert_eq!(partner_help_label(Character::布布, true), "让一二先撤");
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -298,6 +317,34 @@ fn maps_all_native_menu_ids_to_expected_actions() {
     assert_eq!(
         menu_action_for_id("switch-character", true, false, false, Character::一二),
         Some(MenuAction::SwitchCharacter)
+    );
+    assert_eq!(
+        menu_action_for_id("partner-help", true, false, false, Character::一二),
+        Some(MenuAction::PartnerHelp)
+    );
+    assert_eq!(
+        menu_action_for_id("partner-leave", true, false, false, Character::一二),
+        Some(MenuAction::PartnerLeave)
+    );
+    assert_eq!(
+        menu_action_for_id("interact-ai-think", true, false, false, Character::一二),
+        Some(MenuAction::Interact(PetInteraction::AiThink))
+    );
+    assert_eq!(
+        menu_action_for_id("interact-ai-type", true, false, false, Character::一二),
+        Some(MenuAction::Interact(PetInteraction::AiType))
+    );
+    assert_eq!(
+        menu_action_for_id("interact-ai-raise", true, false, false, Character::一二),
+        Some(MenuAction::Interact(PetInteraction::AiRaise))
+    );
+    assert_eq!(
+        menu_action_for_id("interact-ai-celebrate", true, false, false, Character::一二),
+        Some(MenuAction::Interact(PetInteraction::AiCelebrate))
+    );
+    assert_eq!(
+        menu_action_for_id("interact-ai-crazy", true, false, false, Character::一二),
+        Some(MenuAction::Interact(PetInteraction::AiCrazy))
     );
     assert_eq!(
         menu_action_for_id("interact-noodle", true, false, false, Character::一二),

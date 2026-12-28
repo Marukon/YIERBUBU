@@ -13,6 +13,7 @@
       <button role="menuitem" type="button" data-action="settings">设置…</button>
       <hr>
       <button role="menuitem" type="button" data-action="switchCharacter" id="switch-character">让布布交班</button>
+      <button role="menuitem" type="button" data-action="partnerHelp" id="partner-help">让布布帮忙</button>
       <button role="menuitem" type="button" class="has-submenu" id="interact-trigger" aria-haspopup="menu" aria-expanded="false">
         <span>互动</span>
         <span class="submenu-arrow" aria-hidden="true">▸</span>
@@ -37,6 +38,10 @@
         <span>做点啥</span>
         <span class="submenu-arrow" aria-hidden="true">▸</span>
       </button>
+      <button role="menuitem" type="button" class="has-submenu" data-category="work" aria-haspopup="menu" aria-expanded="false">
+        <span>工作态</span>
+        <span class="submenu-arrow" aria-hidden="true">▸</span>
+      </button>
     </div>
 
     <div role="menu" aria-label="吃点啥" class="menu-panel menu-level-3" id="submenu-eat" data-category-panel="eat" hidden>
@@ -52,12 +57,20 @@
     </div>
 
     <div role="menu" aria-label="做点啥" class="menu-panel menu-level-3" id="submenu-do" data-category-panel="do" hidden>
-      <button role="menuitem" type="button" data-interact="headStack">叠叠乐</button>
+      <button role="menuitem" type="button" data-interact="headStack" id="head-stack-interact">叠叠乐</button>
       <button role="menuitem" type="button" data-interact="cheekKiss" id="partner-interact">亲亲</button>
       <button role="menuitem" type="button" data-interact="cheekRub">揉脸</button>
       <button role="menuitem" type="button" data-interact="stretch">伸懒腰</button>
       <button role="menuitem" type="button" data-interact="whistle">吹口哨</button>
       <button role="menuitem" type="button" data-interact="makeup" id="exclusive-interact">补妆</button>
+    </div>
+
+    <div role="menu" aria-label="工作态" class="menu-panel menu-level-3" id="submenu-work" data-category-panel="work" hidden>
+      <button role="menuitem" type="button" data-interact="aiThink">托腮思考</button>
+      <button role="menuitem" type="button" data-interact="aiType">专注敲键</button>
+      <button role="menuitem" type="button" data-interact="aiRaise">举爪提醒</button>
+      <button role="menuitem" type="button" data-interact="aiCelebrate">开心庆祝</button>
+      <button role="menuitem" type="button" data-interact="aiCrazy">懊恼抓狂</button>
     </div>
 
     <div role="menu" aria-label="角色互动" class="menu-panel menu-level-2" id="submenu-custom-interact" hidden></div>

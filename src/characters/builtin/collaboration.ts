@@ -1,4 +1,4 @@
-import { TeamSession, type TeamSnapshot } from '../../teamMotion';
+import { manualHelpSchedule, TeamSession, type TeamSnapshot } from '../../teamMotion';
 import { approach } from '../../pawSolver';
 import { findPartner } from '../catalog';
 import type { CollaborationSession } from '../types';
@@ -14,12 +14,12 @@ export function startBuiltinCollaboration(
   memberId: string, actionId: string, startedAt: number,
   holdUntil: (pose: TeamSnapshot, start: number) => number,
 ): CollaborationSession | undefined {
-  if (actionId !== 'teamCode') return;
+  if (actionId !== 'teamCode' && actionId !== 'partnerHelp') return;
   const guest = refToLegacyCharacter(findPartner([BUILTIN_PACK_SUMMARY], { packId: BUILTIN_PACK_ID, memberId }));
   if (!guest) return;
   let lastFrameAt = startedAt;
   let liveBlend = 0;
-  const session = new TeamSession(guest, startedAt);
+  const session = new TeamSession(guest, startedAt, actionId === 'partnerHelp' ? manualHelpSchedule : undefined);
   return {
     get isStopping() { return session.isStopping; },
     get isFinishing() { return session.isHighFivePendingOrPlaying; },
@@ -42,7 +42,10 @@ export function startBuiltinCollaboration(
       lastFrameAt = now;
       liveBlend = approach(liveBlend, liveActive || recent ? 1 : 0, 1 - Math.exp(-8 * seconds), 0.01);
       const pose: BuiltinCollaborationPose = { snapshot, liveActive, liveBlend };
-      return { pose, description: snapshot.description, holdUntil: holdUntil(snapshot, startedAt) };
+      const rawHoldUntil = holdUntil(snapshot, startedAt);
+      const nextDue = session.nextScheduledAt();
+      const clampedHoldUntil = Number.isFinite(nextDue) && rawHoldUntil > nextDue ? nextDue : rawHoldUntil;
+      return { pose, description: snapshot.description, holdUntil: clampedHoldUntil };
     },
   };
 }

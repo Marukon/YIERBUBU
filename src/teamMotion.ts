@@ -16,6 +16,18 @@ export const abortShowMs = 360;
 export const teamRaiseDurationMs = 1_820; // 与 aiRaise.ts 的 raiseDurationMs 一致
 export { highFiveMs, reviewMs };
 
+export interface TeamSchedule {
+  readonly reviewStartMs: number;
+  readonly reviewIntervalMs: number;
+  readonly durationMs: number;
+}
+
+export const manualHelpSchedule: Readonly<TeamSchedule> = Object.freeze({
+  reviewStartMs: 40_000,
+  reviewIntervalMs: 20_000,
+  durationMs: 90_000,
+});
+
 export function workFramePeriodMs(guest: Character): number {
   return guest === '布布' ? 70 : 80;
 }
@@ -73,13 +85,29 @@ export class TeamSession {
   private highFiveAtWorkMs = 0;
   private attentionStartedAt: number | null = null;
   private queuedAttention = false;
+  private nextReviewAt: number | null = null;
+  private reviewIntervalMs = 0;
+  private finishAt: number | null = null;
   private done = false;
 
   constructor(
     public readonly guest: Character,
     public readonly startedAt: number,
+    schedule?: TeamSchedule,
   ) {
     this.phaseStartedAt = startedAt;
+    if (schedule) {
+      this.finishAt = startedAt + schedule.durationMs;
+      this.reviewIntervalMs = schedule.reviewIntervalMs;
+      if (schedule.reviewStartMs < schedule.durationMs) {
+        this.nextReviewAt = startedAt + schedule.reviewStartMs;
+      }
+    }
+  }
+
+  nextScheduledAt(): number {
+    if (this.done || this.isStopping || this.isHighFivePendingOrPlaying) return Infinity;
+    return Math.min(this.nextReviewAt ?? Infinity, this.finishAt ?? Infinity);
   }
 
   get isHighFivePendingOrPlaying(): boolean {
@@ -109,31 +137,15 @@ export class TeamSession {
 
   triggerReview(now: number): boolean {
     this.advance(now);
-    if (this.done || (this.phase !== 'entering' && this.phase !== 'working')
-      || this.queuedReview || this.pendingReviewAt !== null
-      || this.queuedHighFive || this.pendingHighFiveAt !== null) return false;
-    if (this.phase === 'entering') {
-      this.queuedReview = true;
-    } else {
-      this.scheduleAlignedReview(now);
-      this.advance(now);
-    }
+    if (!this.enqueueReview(now)) return false;
+    if (this.phase !== 'entering') this.advance(now);
     return true;
   }
 
   triggerHighFive(now: number): boolean {
     this.advance(now);
-    if (this.done || (this.phase !== 'entering' && this.phase !== 'working' && this.phase !== 'reviewing')
-      || this.queuedHighFive || this.pendingHighFiveAt !== null) return false;
-    this.queuedReview = false;
-    this.pendingReviewAt = null;
-    this.queuedAttention = false;
-    if (this.phase === 'entering' || this.phase === 'reviewing') {
-      this.queuedHighFive = true;
-    } else {
-      this.scheduleAlignedHighFive(now);
-      this.advance(now);
-    }
+    if (!this.enqueueHighFive(now)) return false;
+    if (this.phase === 'working') this.advance(now);
     return true;
   }
 
@@ -160,6 +172,8 @@ export class TeamSession {
    * 收到 pet-ai-team-stop（失败、取消、过期或关闭协作开关）时按选项 A 播放退场动画回到单人。
    */
   stop(now: number): void {
+    this.nextReviewAt = null;
+    this.finishAt = null;
     this.advance(now);
     if (this.done || this.phase === 'exiting' || this.phase === 'abortShow') return;
     this.queuedReview = false;
@@ -179,8 +193,33 @@ export class TeamSession {
     this.phaseStartedAt = now;
   }
 
-  advance(now: number): TeamSnapshot | null {
-    if (this.done) return null;
+  private enqueueReview(now: number): boolean {
+    if (this.done || (this.phase !== 'entering' && this.phase !== 'working')
+      || this.queuedReview || this.pendingReviewAt !== null
+      || this.queuedHighFive || this.pendingHighFiveAt !== null) return false;
+    if (this.phase === 'entering') {
+      this.queuedReview = true;
+    } else {
+      this.scheduleAlignedReview(now);
+    }
+    return true;
+  }
+
+  private enqueueHighFive(now: number): boolean {
+    if (this.done || (this.phase !== 'entering' && this.phase !== 'working' && this.phase !== 'reviewing')
+      || this.queuedHighFive || this.pendingHighFiveAt !== null) return false;
+    this.queuedReview = false;
+    this.pendingReviewAt = null;
+    this.queuedAttention = false;
+    if (this.phase === 'entering' || this.phase === 'reviewing') {
+      this.queuedHighFive = true;
+    } else {
+      this.scheduleAlignedHighFive(now);
+    }
+    return true;
+  }
+
+  private stepPhases(now: number): void {
     for (let guard = 0; guard < 8; guard++) {
       if (this.phase === 'entering') {
         const workStartAt = this.startedAt + teamWorkStartMs;
@@ -246,7 +285,7 @@ export class TeamSession {
       if (this.phase === 'exiting') {
         if (now >= this.phaseStartedAt + guestExitMs) {
           this.done = true;
-          return null;
+          return;
         }
         break;
       }
@@ -254,11 +293,32 @@ export class TeamSession {
       if (this.phase === 'abortShow') {
         if (now >= this.phaseStartedAt + abortShowMs) {
           this.done = true;
-          return null;
+          return;
         }
         break;
       }
     }
+  }
+
+  advance(now: number): TeamSnapshot | null {
+    if (this.done) return null;
+    for (let guard = 0; guard < 16 && !this.done && !this.isStopping; guard++) {
+      const nextAt = this.nextScheduledAt();
+      if (now < nextAt) break;
+      this.stepPhases(nextAt);
+      if (this.done || this.isStopping) break;
+      if (this.finishAt !== null && nextAt >= this.finishAt) {
+        this.finishAt = null;
+        this.nextReviewAt = null;
+        this.enqueueHighFive(nextAt);
+      } else if (this.nextReviewAt !== null && nextAt >= this.nextReviewAt) {
+        const next = this.reviewIntervalMs > 0 ? nextAt + this.reviewIntervalMs : Infinity;
+        this.nextReviewAt = this.finishAt !== null && next < this.finishAt ? next : null;
+        this.enqueueReview(nextAt);
+      }
+    }
+    if (!this.done) this.stepPhases(now);
+    if (this.done) return null;
 
     if (this.attentionStartedAt !== null && now - this.attentionStartedAt >= teamRaiseDurationMs) {
       this.attentionStartedAt = null;

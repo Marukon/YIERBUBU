@@ -934,7 +934,7 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
       preferences.reactions = true;
       preferences.team = false;
       Object.assign(actions, { start: 'aiThink', typing: 'aiType', command: 'aiType', testing: 'aiType',
-        attention: 'aiRaise', end: 'none', passed: 'aiCelebrate', failed: 'aiCrazy' });
+        attention: 'aiRaise', end: 'aiRaise', passed: 'aiCelebrate', failed: 'aiCrazy' });
       const initialCount = requests.length;
       let stops = 0;
       const countStops = () => stops++;
@@ -949,7 +949,8 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
       notify(45, 'claude', 'resume', 1, 0);
       check(stops === 1, 'Resolved approval did not release its pose');
       notify(46, 'codex', 'end', 0, 0);
-      check(requests.length === initialCount + 3, 'Normal Stop triggered a result');
+      check(requests.length === initialCount + 4 && requests.at(-1) === 'aiRaise',
+        'Normal Stop did not trigger default aiRaise: ' + requests.slice(initialCount).join());
       notify(47, 'codex', 'passed', 0, 0);
       notify(48, 'codex', 'runfailed', 0, 0);
       check(requests.slice(-2).join() === 'aiCelebrate,aiCrazy', 'Explicit results lost their motions');
@@ -1023,6 +1024,7 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
         occlude();
         uncover();
         notify(revision++, 'codex', 'end', 0, 0);
+        const afterEnd = requests.length;
         occlude();
         notify(revision++, 'codex', 'testing', 1, 0);
         uncover();
@@ -1033,7 +1035,7 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
         preferences.reactions = true;
         prompt(null, 1);
         uncover();
-        check(requests.length === expected + Number(mac), 'Replayed a seen prompt, routine activity or disabled reaction');
+        check(requests.length === afterEnd, 'Replayed a seen prompt, routine activity or disabled reaction');
         // The pending count is 1 in both cases. It matters which request survived.
         const approval = (kind, pending, pendingRevision, active = 1) => {
           const seq = ++revision;
@@ -1960,7 +1962,7 @@ async function runTests(port, baseUrl) {
             window.__mockState.ai = args?.preferences ?? window.__mockState.ai ??
               { codex: false, claude: false, reactions: false, team: false,
                 actionsOnly: false, actions: { start: 'aiThink', typing: 'aiType', command: 'aiType', testing: 'aiType',
-                  attention: 'aiRaise', end: 'none', passed: 'aiCelebrate', failed: 'aiCrazy' } };
+                  attention: 'aiRaise', end: 'aiRaise', passed: 'aiCelebrate', failed: 'aiCrazy' } };
             return { preferences: window.__mockState.ai };
           }
           if (cmd === 'get_pet_settings') {
@@ -2094,7 +2096,7 @@ async function runTests(port, baseUrl) {
       const only = panel.querySelector('[data-ai="actionsOnly"]');
       const valid = !bindings.hidden && !only.disabled && document.documentElement.scrollWidth <= document.documentElement.clientWidth
         && choices.every(s => [...s.options].filter(o => o.value.startsWith('ai')).every(o => o.text.startsWith('自动 · ')))
-        && choices.map(s => s.value).join() === 'aiThink,aiType,aiType,aiType,aiRaise,none,aiCelebrate,aiCrazy'
+        && choices.map(s => s.value).join() === 'aiThink,aiType,aiType,aiType,aiRaise,aiRaise,aiCelebrate,aiCrazy'
         && choices.every(s => [...s.options].map(o => o.value).join() === 'none,aiThink,aiType,aiRaise,aiCelebrate,aiCrazy,tea,boba,cola,noodle,drumstick,cookie,cheekRub,stretch,whistle');
       only.click();
       await Promise.resolve();

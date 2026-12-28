@@ -65,7 +65,7 @@ impl Default for ActionBindings {
             testing: ReactionChoice::AiType,
             passed: ReactionChoice::AiCelebrate,
             attention: ReactionChoice::AiRaise,
-            end: ReactionChoice::None,
+            end: ReactionChoice::AiRaise,
             failed: ReactionChoice::AiCrazy,
         }
     }

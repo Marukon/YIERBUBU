@@ -6,12 +6,12 @@
 | --- | --- | --- |
 | `aiThink` | 开始任务 | 喝热茶 |
 | `aiType` | 编辑、命令、测试 | 喝珍珠奶茶 |
-| `aiRaise` | 等待确认 | 吹口哨 |
+| `aiRaise` | 等待确认、本轮结束 | 吹口哨 |
 | `aiCelebrate` | 明确验收通过 | 喝可乐 |
 | `aiCrazy` | 整轮失败或验收未通过 | 揉脸 |
 | `teamCode` | 会话重叠或子任务加入（同伴从单人状态钻出并滑入右侧持续打字，支持佩戴三款耳机） | 交回原事件 |
 | `teamReview` | 协作中首次测试（对齐到右侧 `work#0` 帧后托腮思考，结束后平滑回到右侧继续打字） | 交回原事件 |
-| `teamHighFive` | 协作正常收尾（双方转身击掌出 `YES`，随后右侧同伴蹬桌退场拉回单人） | 按本轮结束设置处理，默认不播放 |
+| `teamHighFive` | 协作正常收尾（双方转身击掌出 `YES`，随后右侧同伴蹬桌退场拉回单人） | 按本轮结束设置处理，默认提醒（`aiRaise`） |
 
 双人协作由 [src/teamMotion.ts](../src/teamMotion.ts)、[src/teamScene.ts](../src/teamScene.ts) 与内置角色运行时的 [src/characters/builtin/collaboration.ts](../src/characters/builtin/collaboration.ts) 按成员能力管理：
 - 双人协作动画受「使用当前角色的动作」与「合并多会话提醒」共同控制：关闭角色动作时仅保留多会话信息汇总，不触发双人动画，已在运行的双人协作画面也会立即停止。

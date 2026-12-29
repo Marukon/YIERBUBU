@@ -166,7 +166,7 @@ export interface DeviceTheme {
 }
 
 export type FrameFacing = 'left' | 'center' | 'right';
-export type FrameKeyboardLayout = '87' | '98' | '104' | '108';
+export type FrameKeyboardLayout = '63' | '87' | '98' | '104' | '108';
 
 export interface ScenePoint {
   readonly x: number;

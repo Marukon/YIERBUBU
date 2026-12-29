@@ -2430,9 +2430,18 @@ async function runTests(port, baseUrl) {
       }
       return labels;
     `);
-    assert(languages[0].join() === 'Pet settings,Check for updates,87 keys,Auto · Think,Beihai Bear'
-      && languages[1].join() === '桌寵設定,檢查更新,87 鍵,自動 · 思考,北海巨熊'
-      && languages[2].join() === '桌宠设置,检查更新,87 键,自动 · 思考,北海巨熊', 'Settings translations: ' + JSON.stringify(languages));
+    assert(languages[0].join() === 'Pet settings,Check for updates,63 keys,Auto · Think,Beihai Bear'
+      && languages[1].join() === '桌寵設定,檢查更新,63 鍵,自動 · 思考,北海巨熊'
+      && languages[2].join() === '桌宠设置,检查更新,63 键,自动 · 思考,北海巨熊', 'Settings translations: ' + JSON.stringify(languages));
+    const compactSaved = await evalJson(`
+      const layout = document.querySelector('#keyboard-layout');
+      layout.value = '63';
+      layout.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return window.__mockState.invokes.at(-1).args.change;
+    `);
+    assert(compactSaved?.kind === 'keyboardLayout' && compactSaved?.value === '63',
+      'Compact 63-key layout change not sent: ' + JSON.stringify(compactSaved));
     results.push('desktop-settings-pack-ui', 'settings-languages');
   });
 

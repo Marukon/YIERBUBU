@@ -5,7 +5,7 @@ import type { DeviceThemePreset } from './characters/types';
 type KeyColor = 'base' | 'primary' | 'secondary' | 'accent';
 export type Hand = 'left' | 'right';
 export type Facing = 'left' | 'center' | 'right';
-export type KeyboardLayout = '87' | '98' | '104' | '108';
+export type KeyboardLayout = '63' | '87' | '98' | '104' | '108';
 export const defaultKeyboardLayout: KeyboardLayout = '87';
 
 interface KeySpec {
@@ -35,6 +35,8 @@ export interface KeyPlacement extends Omit<KeySpec, 'units' | 'heightUnits'> {
 interface LayoutSpec {
   totalUnits: number;
   scale: number;
+  fRowGap?: number;
+  leftSplitU?: readonly number[];
   rows: readonly (readonly RowItem[])[];
   aliases?: Readonly<Record<string, string>>;
 }
@@ -138,17 +140,32 @@ const stdNavRow2: readonly KeySpec[] = [
   { label: 'PgDn', code: 'PageDown' },
 ];
 
-const stdShiftRowMain: readonly KeySpec[] = [
+const compactShiftRowMain: readonly KeySpec[] = [
   { label: 'Shift', code: 'ShiftLeft', units: 2.25, fill: 'primary' },
   ...keys('ZXCVBNM,./'),
+  { label: 'Shift', code: 'ShiftRight', units: 1.75 },
+];
+
+const stdShiftRowMain: readonly KeySpec[] = [
+  ...compactShiftRowMain.slice(0, -1),
   { label: 'Shift', code: 'ShiftRight', units: 2.75 },
 ];
 
-const stdBottomRowMain: readonly KeySpec[] = [
+const bottomLeftMain: readonly KeySpec[] = [
   { label: 'Ctrl', code: 'ControlLeft', units: 1.25 },
   { label: 'Win', code: 'MetaLeft', units: 1.25 },
   { label: 'Alt', code: 'AltLeft', units: 1.25 },
   { label: '空格', code: 'Space', units: 6.25, fill: 'primary' },
+];
+
+const arrowBottomRow: readonly KeySpec[] = [
+  { label: '←', code: 'ArrowLeft', fill: 'secondary' },
+  { label: '↓', code: 'ArrowDown', fill: 'secondary' },
+  { label: '→', code: 'ArrowRight', fill: 'secondary' },
+];
+
+const stdBottomRowMain: readonly KeySpec[] = [
+  ...bottomLeftMain,
   { label: 'Alt', code: 'AltRight', units: 1.25 },
   { label: 'Win', code: 'MetaRight', units: 1.25 },
   { label: 'Menu', code: 'ContextMenu', units: 1.25 },
@@ -200,18 +217,40 @@ const fullSizeLowerRows: readonly (readonly RowItem[])[] = [
   ],
   [
     ...stdBottomRowMain, { gap: 0.25 },
-    { label: '←', code: 'ArrowLeft', fill: 'secondary' },
-    { label: '↓', code: 'ArrowDown', fill: 'secondary' },
-    { label: '→', code: 'ArrowRight', fill: 'secondary' },
+    ...arrowBottomRow,
     { gap: 0.25 },
     { label: '0', code: 'Numpad0', units: 2 },
     { label: '.', code: 'NumpadDecimal', units: 1 },
   ],
 ];
 
-// 四种主流机械键盘配列（87 / 98 / 104 / 108），按标准键宽单位（u）排布，
+// 五种配列（v0.1.0 经典 63 键紧凑 + 87 / 98 / 104 / 108 机械配列），按标准键宽单位（u）排布，
 // 后沿统一贴在 y = 350 + (x - 328) * 0.047 透视线上，且视觉中心固定对齐小熊正中（keyboardCenterX）。
 const layoutSpecs: Record<KeyboardLayout, LayoutSpec> = {
+  '63': {
+    totalUnits: 15,
+    scale: 0.8,
+    fRowGap: 0,
+    leftSplitU: [7.0, 6.5, 6.75, 7.25, 10.0],
+    rows: [
+      [{ label: 'Esc', code: 'Escape', fill: 'primary' }, ...numberRowMain.slice(1)],
+      qwertyRowMain,
+      homeRowMain,
+      [...compactShiftRowMain, { label: '↑', code: 'ArrowUp', fill: 'secondary' }],
+      [
+        ...bottomLeftMain,
+        { label: 'Alt', code: 'AltRight', units: 1.25 },
+        { label: 'Fn', code: 'Fn', units: 0.75 },
+        ...arrowBottomRow,
+      ],
+    ],
+    aliases: {
+      Backquote: 'Escape',
+      ControlRight: 'ControlLeft',
+      MetaRight: 'MetaLeft',
+      NumpadEnter: 'Enter',
+    },
+  },
   '87': {
     totalUnits: 18.25,
     scale: 0.73,
@@ -221,12 +260,7 @@ const layoutSpecs: Record<KeyboardLayout, LayoutSpec> = {
       [...qwertyRowMain, { gap: 0.25 }, ...stdNavRow2],
       homeRowMain,
       [...stdShiftRowMain, { gap: 1.25 }, { label: '↑', code: 'ArrowUp', fill: 'secondary' }],
-      [
-        ...stdBottomRowMain, { gap: 0.25 },
-        { label: '←', code: 'ArrowLeft', fill: 'secondary' },
-        { label: '↓', code: 'ArrowDown', fill: 'secondary' },
-        { label: '→', code: 'ArrowRight', fill: 'secondary' },
-      ],
+      [...stdBottomRowMain, { gap: 0.25 }, ...arrowBottomRow],
     ],
     aliases: {
       Fn: 'MetaRight',
@@ -251,26 +285,19 @@ const layoutSpecs: Record<KeyboardLayout, LayoutSpec> = {
       [...qwertyRowMain, { gap: 0.5 }, ...numpadRow2],
       [...homeRowMain, { gap: 0.5 }, ...numpadRow3],
       [
-        { label: 'Shift', code: 'ShiftLeft', units: 2.25, fill: 'primary' },
-        ...keys('ZXCVBNM,./'),
-        { label: 'Shift', code: 'ShiftRight', units: 1.75 },
+        ...compactShiftRowMain,
         { gap: 0.25 },
         { label: '↑', code: 'ArrowUp', fill: 'secondary' },
         { gap: 0.25 },
         ...numpadRow4,
       ],
       [
-        { label: 'Ctrl', code: 'ControlLeft', units: 1.25 },
-        { label: 'Win', code: 'MetaLeft', units: 1.25 },
-        { label: 'Alt', code: 'AltLeft', units: 1.25 },
-        { label: '空格', code: 'Space', units: 6.25, fill: 'primary' },
+        ...bottomLeftMain,
         { label: 'Alt', code: 'AltRight', units: 1 },
         { label: 'Fn', code: 'Fn', units: 1 },
         { label: 'Ctrl', code: 'ControlRight', units: 1 },
         { gap: 0.25 },
-        { label: '←', code: 'ArrowLeft', fill: 'secondary' },
-        { label: '↓', code: 'ArrowDown', fill: 'secondary' },
-        { label: '→', code: 'ArrowRight', fill: 'secondary' },
+        ...arrowBottomRow,
         { gap: 0.25 },
         { label: '0', code: 'Numpad0', units: 1 },
         { label: '.', code: 'NumpadDecimal', units: 1 },
@@ -342,7 +369,7 @@ export function referenceKeyPoint(pressDepth: number): DOMPoint {
   });
 }
 
-// 98 键配列的方向键挤进了主键区的列范围，用物理键码区分两个区域。
+// 63 / 98 键配列的方向键挤进了主键区的列范围，用物理键码区分两个区域。
 const sideKeyCodes = new Set([
   ...[...stdNavRow0, ...stdNavRow1, ...stdNavRow2, ...mediaRow108].map(key => key.code),
   'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'NumLock',
@@ -360,7 +387,9 @@ function facingAt(screenX: number): Facing {
 function buildLayout(spec: LayoutSpec): BuiltLayout {
   const deckWidth = spec.totalUnits * unitWidth - keyGap + padding * 2;
   const rowCount = spec.rows.length;
-  const deckHeight = (rowCount - 1) * rowPitch + fRowGap + keyHeight + capDepth + padding * 2;
+  const rowGap = spec.fRowGap ?? fRowGap;
+  const splitU = spec.leftSplitU ?? normalLeftSplitU;
+  const deckHeight = (rowCount - 1) * rowPitch + rowGap + keyHeight + capDepth + padding * 2;
   const anchorX = keyboardCenterX - spec.scale * skewMatrix.c * (deckHeight / 2);
   const anchorY = 350 + (anchorX - 328) * 0.047;
   const projection = new DOMMatrix()
@@ -372,7 +401,7 @@ function buildLayout(spec: LayoutSpec): BuiltLayout {
 
   const positions: KeyPlacement[] = spec.rows.flatMap((row, rowIndex) => {
     let cursorU = 0;
-    const rowY = padding + rowIndex * rowPitch + (rowIndex > 0 ? fRowGap : 0);
+    const rowY = padding + rowIndex * rowPitch + (rowIndex > 0 ? rowGap : 0);
     const placements: KeyPlacement[] = [];
     for (const item of row) {
       if (isGap(item)) {
@@ -384,7 +413,7 @@ function buildLayout(spec: LayoutSpec): BuiltLayout {
       const cellWidth = units * unitWidth;
       const width = cellWidth - keyGap;
       const height = (heightUnits - 1) * rowPitch + keyHeight;
-      const leftHand = cursorU + units / 2 < normalLeftSplitU[rowIndex];
+      const leftHand = cursorU + units / 2 < splitU[rowIndex];
       const normalScreenX = projection.transformPoint({ x: startX + width / 2, y: rowY + height / 2 }).x;
       const reversedX = deckWidth - startX - width;
       const reversedY = deckHeight - rowY - height - capDepth;

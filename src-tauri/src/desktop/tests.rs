@@ -98,6 +98,27 @@ fn power_saving_is_opt_in_and_survives_reload() {
 }
 
 #[test]
+fn keyboard_layout_63_round_trips_with_default_87() {
+    let legacy: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.keyboard_layout, KeyboardLayout::Layout87);
+    let unknown: Preferences =
+        serde_json::from_str(r#"{"opacity":60,"keyboardLayout":"unknown"}"#).unwrap();
+    assert_eq!(unknown.keyboard_layout, KeyboardLayout::Layout87);
+    assert_eq!(unknown.opacity, 60);
+    let change = serde_json::json!({"kind":"keyboardLayout","value":"63"});
+    let PreferenceChange::KeyboardLayout(layout) = serde_json::from_value(change).unwrap() else {
+        panic!("expected a keyboard layout change");
+    };
+    assert_eq!(layout, KeyboardLayout::Layout63);
+    let mut prefs = legacy;
+    prefs.keyboard_layout = layout;
+    let saved = serde_json::to_value(&prefs).unwrap();
+    assert_eq!(saved["keyboardLayout"], "63");
+    let restored: Preferences = serde_json::from_value(saved).unwrap();
+    assert_eq!(restored.keyboard_layout, KeyboardLayout::Layout63);
+}
+
+#[test]
 fn tray_icon_style_uses_settings_wire_format() {
     let mut prefs: Preferences = serde_json::from_str(r#"{"opacity":60}"#).unwrap();
     assert_eq!(prefs.tray_icon_style, TrayIconStyle::Color);
@@ -1128,10 +1149,10 @@ fn falls_back_cleanly_when_active_pack_model_is_corrupted_on_disk_at_restart() {
         .contains("example.sprouts"));
     assert_eq!(restarted_settings.saved.preferences.opacity, 70);
     assert_eq!(restarted_settings.saved.preferences.scale, 115);
-    assert!(matches!(
+    assert_eq!(
         restarted_settings.saved.preferences.keyboard_layout,
         KeyboardLayout::Layout108
-    ));
+    );
     assert!(restarted_settings.saved.preferences.rest_reminder.enabled);
     assert_eq!(
         restarted_settings.saved.preferences.rest_reminder.minutes,

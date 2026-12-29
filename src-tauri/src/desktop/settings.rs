@@ -52,17 +52,19 @@ impl Character {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum KeyboardLayout {
-    #[default]
-    #[serde(rename = "87")]
-    Layout87,
+    #[serde(rename = "63")]
+    Layout63,
     #[serde(rename = "98")]
     Layout98,
     #[serde(rename = "104")]
     Layout104,
     #[serde(rename = "108")]
     Layout108,
+    #[default]
+    #[serde(rename = "87", other)]
+    Layout87,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]

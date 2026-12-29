@@ -4,6 +4,7 @@ import type { SavedAccessoryState } from './accessories';
 import type { Character } from './bearScene';
 import type { CharacterRef, PackSummary } from './characters/types';
 import type { VectorPackData } from './characters/vector/schema';
+import type { Language } from './i18n';
 import type { KeyboardLayout } from './keyboard';
 
 interface PetWindow {
@@ -25,6 +26,7 @@ export const defaultRestReminder: Readonly<RestReminderPreferences> = {
 };
 
 export interface PetPreferences {
+  language?: Language;
   character: Character;
   scale: number;
   opacity: number;

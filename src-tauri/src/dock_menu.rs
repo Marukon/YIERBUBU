@@ -9,6 +9,7 @@ extern "C" {
     fn set_pet_overlay(window: *mut std::ffi::c_void, enabled: bool, is_settings: bool);
     fn begin_pet_drag();
     fn install_pet_dock_menu() -> bool;
+    fn set_pet_dock_titles(titles: *const *const std::ffi::c_char);
     fn observe_pet_exposure(window: *mut std::ffi::c_void);
     fn pet_low_power_mode() -> bool;
     fn pet_cursor_in_window(
@@ -60,7 +61,15 @@ extern "C" fn pet_exposure_changed(exposed: bool) {
     }
 }
 
+pub fn set_language(language: crate::desktop::Language) {
+    let titles = ["设置…", "显示桌宠", "关闭鼠标穿透", "重置位置"]
+        .map(|key| std::ffi::CString::new(language.text(key)).expect("invalid Dock title"));
+    // AppKit copies the strings before returning.
+    unsafe { set_pet_dock_titles(titles.each_ref().map(|s| s.as_ptr()).as_ptr()) };
+}
+
 pub fn install(app: &AppHandle, window: &tauri::WebviewWindow) {
+    set_language(app.state::<crate::desktop::Desktop>().language());
     let _ = APP.set(app.clone());
     // Setup runs on the AppKit main thread, after Tao installs its delegate.
     if let Ok(native) = window.ns_window() {

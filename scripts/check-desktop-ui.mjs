@@ -1885,6 +1885,14 @@ async function runTests(port, baseUrl) {
       return { hasCanvas: !!canvas, w: canvas?.width ?? 0, h: canvas?.height ?? 0 };
     `);
     assert(info.hasCanvas && info.w > 0 && info.h > 0, `Browser index.html canvas failed: ${JSON.stringify(info)}`);
+    const preview = await evalJson(`
+      const selector = document.querySelector('#language');
+      selector.value = 'en';
+      selector.dispatchEvent(new Event('change', { bubbles: true }));
+      return [document.documentElement.lang, document.querySelector('h1').textContent,
+        document.querySelector('#characters input').value, document.querySelector('#characters span').textContent];
+    `);
+    assert(preview.join() === 'en,Yier & Bubu at the keyboard,一二,Yier', 'Preview language changed character IDs or missed labels');
     results.push('browser-index-preview');
   });
 
@@ -2021,8 +2029,13 @@ async function runTests(port, baseUrl) {
             throw { code: 'ARCHIVE_CORRUPT', message: '压缩包损坏', field: 'archive' };
           }
           if (cmd === 'set_pet_preference') {
+            if (args.change.kind === 'language') {
+              if (window.__mockState.failLanguage) throw new Error('Write failed');
+              window.__mockState.language = args.change.value;
+            }
             queueMicrotask(() => {
               window.__mockState.emit('pet-preferences', {
+                language: window.__mockState.language,
                 character: '一二',
                 scale: 1,
                 opacity: args.change.kind === 'opacity' ? args.change.value : 1,
@@ -2344,7 +2357,49 @@ async function runTests(port, baseUrl) {
         || /听歌律动|漂浮音符/.test(document.body.textContent);
     `);
     assert(!musicControls, 'Retired music controls still present');
-    results.push('desktop-settings-pack-ui');
+    const languages = await evalJson(`
+      const selector = document.querySelector('#language');
+      const choice = document.querySelector('[data-ai-action="start"]');
+      const action = choice.value;
+      const labels = [];
+      for (const value of ['en', 'zh-TW', 'zh-CN']) {
+        selector.value = value;
+        selector.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const saved = window.__mockState.invokes.at(-1).args.change;
+        if (saved.kind !== 'language' || saved.value !== value || document.documentElement.lang !== value
+            || selector.disabled || choice.value !== action) throw new Error('Language save or AI action mismatch');
+        const general = document.querySelector('#general-section');
+        const sections = [...document.querySelectorAll('#settings-fields > section')];
+        if (!general || document.querySelector('#window-title')
+            || sections[0]?.id !== 'update-section' || sections[1] !== general || sections[2]?.id !== 'game-mode'
+            || selector.closest('section') !== general
+            || document.querySelector('input[name="alwaysOnTop"]')?.closest('section') !== general
+            || document.querySelector('#autostart')?.closest('section') !== general)
+          throw new Error('Unexpected general section layout');
+        if (document.documentElement.scrollWidth > innerWidth) throw new Error('Settings overflow in ' + value);
+        const dialog = document.querySelector('#ai-settings-dialog');
+        dialog.showModal();
+        if (dialog.scrollWidth > dialog.clientWidth) throw new Error('AI settings overflow in ' + value);
+        dialog.close();
+        labels.push([document.querySelector('h1').textContent, document.querySelector('#update-check-action').textContent,
+          document.querySelector('#keyboard-layout option').textContent, choice.options[1].textContent,
+          document.querySelector('[data-accessory-model] option:last-child')?.textContent]);
+      }
+      window.__mockState.failLanguage = true;
+      selector.value = 'en';
+      selector.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      if (selector.disabled || selector.value !== 'zh-CN' || document.documentElement.lang !== 'zh-CN'
+          || document.querySelector('#settings-status').textContent !== '保存设置失败。') {
+        throw new Error('Failed language change did not roll back');
+      }
+      return labels;
+    `);
+    assert(languages[0].join() === 'Pet settings,Check for updates,87 keys,Auto · Think,Beihai Bear'
+      && languages[1].join() === '桌寵設定,檢查更新,87 鍵,自動 · 思考,北海巨熊'
+      && languages[2].join() === '桌宠设置,检查更新,87 键,自动 · 思考,北海巨熊', 'Settings translations: ' + JSON.stringify(languages));
+    results.push('desktop-settings-pack-ui', 'settings-languages');
   });
 
   // 3. Desktop mode: pet-menu.html (builtin 3-level + 0-action external + custom-action external + 150% font scaling)
@@ -2630,7 +2685,45 @@ async function runTests(port, baseUrl) {
       `Reused pet-menu without focus check failed: ${JSON.stringify(menuChecks)}`,
     );
     assert(menuChecks.scaledFit.width >= menuChecks.builtinFit.width && menuChecks.rootOverflow <= 1, `150% text scaling check failed: ${JSON.stringify(menuChecks)}`);
-    results.push('desktop-pet-menu-dynamic-and-scaled');
+    const translations = await evalJson(`
+      const labels = [];
+      for (const language of ['en', 'zh-TW', 'zh-CN']) {
+        const mock = window.__menuMock;
+        Object.assign(mock.state, { language, paused: true, character: '布布', teamActive: true, switchLabel: undefined });
+        mock.emit('pet-preferences', { language });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        labels.push(['#switch-character', '#partner-help', '#pause', '#exclusive-interact', '[data-interact=aiType]',
+          '[data-category=eat] span'].map(selector => document.querySelector(selector).textContent));
+      }
+      return labels;
+    `);
+    assert(translations[0].join() === 'Switch to Yier,Send Yier home,Resume input,Pick nose,Type intently,Food'
+      && translations[1].join() === '讓一二接班,讓一二先離開,恢復鍵鼠回應,挖鼻孔,專注敲鍵,吃點什麼'
+      && translations[2].join() === '让一二交班,让一二先撤,恢复键鼠响应,抠鼻屎,专注敲键,吃点啥',
+      'Pet menu translations: ' + JSON.stringify(translations));
+    results.push('desktop-pet-menu-dynamic-and-scaled', 'pet-menu-languages');
+  });
+
+  const updateMock = `
+    window.__TAURI__ = {
+      window: { getCurrentWindow: () => ({ listen: async (name, cb) => { window[name] = cb; } }) },
+      core: { invoke: async () => ({ language: 'en', currentVersion: '1', version: '2', notes: '',
+        phase: 'downloading', downloaded: 42, total: 100, allowIgnoreVersion: true }) }
+    };
+  `;
+  await withPage(port, 420, 340, updateMock, async ({ goto, evalJson }) => {
+    await goto(baseUrl + '/update.html');
+    const labels = await evalJson(`
+      const current = () => [document.querySelector('h1').textContent, document.querySelector('#btn-ignore-version').textContent,
+        document.querySelector('#progress-label').textContent, document.querySelector('progress').value];
+      const first = current();
+      window['pet-preferences']({payload:{language:'zh-TW'}});
+      window['pet-preferences']({payload:{}});
+      return [first, current()];
+    `);
+    assert(labels[0].join() === 'Update available,Skip this version,Downloading…,42'
+      && labels[1].join() === '發現新版本,略過此版本,正在下載更新…,42', 'Update translations: ' + JSON.stringify(labels));
+    results.push('update-languages');
   });
 
   await withPage(port, 600, 550, '(' + installPetMock.toString() + ')(null,false,true)', async ({ goto, evalJson }) => {

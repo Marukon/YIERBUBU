@@ -102,6 +102,7 @@ fn saved_settings_defaults_and_round_trips_click_through() {
     let legacy: SavedSettings = serde_json::from_str("{}").unwrap();
     assert!(!legacy.click_through);
     assert!(!legacy.preferences.headphones);
+    assert_eq!(legacy.preferences.language, Language::Simplified);
     assert_eq!(legacy.preferences.update_mode, UpdateMode::Manual);
     assert_eq!(legacy.preferences.rest_reminder, RestReminder::default());
     assert_eq!(legacy.ignored_update_version, None);
@@ -113,6 +114,7 @@ fn saved_settings_defaults_and_round_trips_click_through() {
     };
     let saved = SavedSettings {
         preferences: Preferences {
+            language: Language::Traditional,
             headphones: true,
             update_mode: UpdateMode::Auto,
             rest_reminder,
@@ -126,6 +128,7 @@ fn saved_settings_defaults_and_round_trips_click_through() {
     let decoded: SavedSettings = serde_json::from_slice(&encoded).unwrap();
     assert!(decoded.click_through);
     assert!(decoded.preferences.headphones);
+    assert_eq!(decoded.preferences.language, Language::Traditional);
     assert_eq!(decoded.preferences.update_mode, UpdateMode::Auto);
     assert_eq!(decoded.preferences.rest_reminder, rest_reminder);
     assert_eq!(decoded.ignored_update_version.as_deref(), Some("0.2.0"));
@@ -642,10 +645,9 @@ fn uninstalling_unrelated_pack_preserves_hidden_and_resumed_handoff() {
     // Case 1: active handoff aged past 30s while hidden; uninstalling another pack must keep it.
     let mut pending = None;
     let mut activating = Some((target_req.clone(), Instant::now() - Duration::from_secs(60)));
-    assert_eq!(
-        uninstall_pack_locked(&store, &active, &mut pending, &mut activating, "example.other")
-            .unwrap(),
-        false
+    assert!(
+        !uninstall_pack_locked(&store, &active, &mut pending, &mut activating, "example.other")
+            .unwrap()
     );
     assert!(activating.is_some());
     assert!(can_commit_activation(42, &activating, &target_req.selection, 42));
@@ -674,17 +676,14 @@ fn uninstalling_unrelated_pack_preserves_hidden_and_resumed_handoff() {
     ));
 
     // Expired target pack can finally be uninstalled, reporting target change to listeners.
-    assert_eq!(
-        uninstall_pack_locked(
-            &store,
-            &active,
-            &mut pending,
-            &mut activating,
-            "example.sprouts"
-        )
-        .unwrap(),
-        true
-    );
+    assert!(uninstall_pack_locked(
+        &store,
+        &active,
+        &mut pending,
+        &mut activating,
+        "example.sprouts"
+    )
+    .unwrap());
     assert!(activating.is_none());
     assert!(store.list_summaries().unwrap().is_empty());
     let _ = fs::remove_dir_all(&root);

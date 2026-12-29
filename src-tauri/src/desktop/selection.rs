@@ -125,6 +125,7 @@ pub struct CharacterActivationResponse {
 
 #[derive(Clone, Debug)]
 pub(super) struct ActiveMenuMetadata {
+    pub(super) language: super::Language,
     pub(super) selection: CharacterSelection,
     pub(super) selection_version: u64,
     pub(super) is_builtin: bool,
@@ -238,14 +239,24 @@ pub(super) fn switch_character_label(character: Character) -> &'static str {
 
 pub(super) fn resolve_active_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
     let mut meta = saved_menu_metadata(desktop);
+    let lang = meta.language;
     if let Some(target) = current_target_selection(desktop) {
         let partner = if let Some(character) = Character::from_selection(&target) {
-            Some((character.other().to_selection(), switch_character_label(character).to_owned()))
+            Some((
+                character.other().to_selection(),
+                lang.text(switch_character_label(character)).to_owned(),
+            ))
         } else {
             desktop.pack_store.list_summaries().ok().and_then(|packs| {
                 let pack = packs.into_iter().find(|p| p.id == target.pack_id)?;
                 let member = pack.members.iter().find(|m| m.id != target.member_id)?;
-                Some((CharacterSelection { pack_id: pack.id.clone(), member_id: member.id.clone() }, format!("让{}交班", member.name)))
+                Some((
+                    CharacterSelection {
+                        pack_id: pack.id.clone(),
+                        member_id: member.id.clone(),
+                    },
+                    lang.text("让{name}交班").replace("{name}", &member.name),
+                ))
             })
         };
         if let Some((selection, label)) = partner {
@@ -257,23 +268,16 @@ pub(super) fn resolve_active_menu_metadata(desktop: &Desktop) -> ActiveMenuMetad
 }
 
 fn saved_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
-    let (selection, selection_version) = {
+    let (selection, selection_version, language) = {
         let file = lock_unpoisoned(&desktop.file);
         (
             effective_saved_selection(&file.saved),
             desktop.selection_version.load(Ordering::Relaxed),
+            file.saved.preferences.language,
         )
     };
     if let Some(legacy) = Character::from_selection(&selection) {
         let partner = legacy.other();
-        let action = |id: &str, label: &str| MenuActionSummary {
-            id: id.into(),
-            label: label.into(),
-        };
-        let (paired, exclusive) = match legacy {
-            Character::一二 => (action("cheekKiss", "亲亲"), action("makeup", "补妆")),
-            Character::布布 => (action("nuzzle", "贴贴"), action("nosePick", "抠鼻屎")),
-        };
         return ActiveMenuMetadata {
             selection,
             selection_version,
@@ -284,21 +288,10 @@ fn saved_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
                 "warm"
             },
             partner_selection: partner.to_selection(),
-            switch_label: switch_character_label(legacy).into(),
-            menu_actions: vec![
-                action("noodle", "吃泡面"),
-                action("drumstick", "吃鸡腿"),
-                action("cookie", "吃饼干"),
-                action("tea", "喝热茶"),
-                action("boba", "喝珍珠奶茶"),
-                action("cola", "喝可乐"),
-                action("headStack", "叠叠乐"),
-                paired,
-                action("cheekRub", "揉脸"),
-                action("stretch", "伸懒腰"),
-                action("whistle", "吹口哨"),
-                exclusive,
-            ],
+            language,
+            switch_label: language.text(switch_character_label(legacy)).into(),
+            // Built-in interactions use the fixed submenus on every platform.
+            menu_actions: Vec::new(),
         };
     }
 
@@ -322,7 +315,8 @@ fn saved_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
                     pack_id: pack.id,
                     member_id: partner.id,
                 },
-                switch_label: format!("让{}交班", partner.name),
+                language,
+                switch_label: language.text("让{name}交班").replace("{name}", &partner.name),
                 menu_actions: active.menu_actions,
             };
         }
@@ -334,7 +328,8 @@ fn saved_menu_metadata(desktop: &Desktop) -> ActiveMenuMetadata {
         is_builtin: true,
         theme: "warm",
         partner_selection: CharacterSelection::builtin_bubu(),
-        switch_label: "让布布交班".into(),
+        language,
+        switch_label: language.text("让布布交班").into(),
         menu_actions: Vec::new(),
     }
 }

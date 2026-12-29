@@ -36,13 +36,30 @@ pub(super) fn exclusive_interact_label(character: Character) -> &'static str {
     }
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn partner_help_label(character: Character, team_active: bool) -> &'static str {
     match (character, team_active) {
         (Character::一二, false) => "让布布帮忙",
         (Character::一二, true) => "让布布先撤",
         (Character::布布, false) => "让一二帮忙",
         (Character::布布, true) => "让一二先撤",
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(super) fn visibility_label(visible: bool) -> &'static str {
+    if visible {
+        "隐藏桌宠"
+    } else {
+        "显示桌宠"
+    }
+}
+
+fn pause_label(paused: bool) -> &'static str {
+    if paused {
+        "恢复键鼠响应"
+    } else {
+        "暂停键鼠响应"
     }
 }
 
@@ -57,6 +74,9 @@ pub(super) fn click_through_label(enabled: bool) -> &'static str {
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) struct TrayItems {
+    settings: MenuItem<tauri::Wry>,
+    reset: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
     pub(super) visibility: MenuItem<tauri::Wry>,
     pause: MenuItem<tauri::Wry>,
     pub(super) click_through: MenuItem<tauri::Wry>,
@@ -72,22 +92,19 @@ pub(super) struct ContextMenu {
 #[cfg(target_os = "linux")]
 pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Result<()> {
     let meta = resolve_active_menu_metadata(desktop);
+    let lang = meta.language;
     let paused = desktop.paused.load(Ordering::Relaxed);
     let click_through_enabled = desktop.click_through.load(Ordering::Relaxed);
     let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
     let switch_character = item("switch-character", &meta.switch_label)?;
-    let pause = item(
-        "pause-input",
-        if paused {
-            "恢复键鼠响应"
-        } else {
-            "暂停键鼠响应"
-        },
+    let pause = item("pause-input", lang.text(pause_label(paused)))?;
+    let click_through = item(
+        "click-through",
+        lang.text(click_through_label(click_through_enabled)),
     )?;
-    let click_through = item("click-through", click_through_label(click_through_enabled))?;
 
     let mut builder = MenuBuilder::new(app)
-        .text("settings", "设置…")
+        .text("settings", lang.text("设置…"))
         .separator()
         .items(&[&switch_character]);
 
@@ -101,23 +118,26 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
             } else {
                 "partner-help"
             },
-            partner_help_label(character, team_active),
+            lang.text(partner_help_label(character, team_active)),
         )?;
-        let exclusive_interact = item("interact-exclusive", exclusive_interact_label(character))?;
-        let eat_menu = SubmenuBuilder::new(app, "吃点啥")
-            .text("interact-noodle", "吃泡面")
-            .text("interact-drumstick", "吃鸡腿")
-            .text("interact-cookie", "吃饼干")
+        let exclusive_interact = item(
+            "interact-exclusive",
+            lang.text(exclusive_interact_label(character)),
+        )?;
+        let eat_menu = SubmenuBuilder::new(app, lang.text("吃点啥"))
+            .text("interact-noodle", lang.text("吃泡面"))
+            .text("interact-drumstick", lang.text("吃鸡腿"))
+            .text("interact-cookie", lang.text("吃饼干"))
             .build()?;
-        let drink_menu = SubmenuBuilder::new(app, "喝点啥")
-            .text("interact-tea", "喝热茶")
-            .text("interact-boba", "喝珍珠奶茶")
-            .text("interact-cola", "喝可乐")
+        let drink_menu = SubmenuBuilder::new(app, lang.text("喝点啥"))
+            .text("interact-tea", lang.text("喝热茶"))
+            .text("interact-boba", lang.text("喝珍珠奶茶"))
+            .text("interact-cola", lang.text("喝可乐"))
             .build()?;
         let head_stack = MenuItem::with_id(
             app,
             "interact-head-stack",
-            "叠叠乐",
+            lang.text("叠叠乐"),
             !partner_present,
             None::<&str>,
         )?;
@@ -125,38 +145,38 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
             Character::布布 => MenuItem::with_id(
                 app,
                 "interact-nuzzle",
-                "贴贴",
+                lang.text("贴贴"),
                 !partner_present,
                 None::<&str>,
             )?,
             Character::一二 => MenuItem::with_id(
                 app,
                 "interact-cheek-kiss",
-                "亲亲",
+                lang.text("亲亲"),
                 !partner_present,
                 None::<&str>,
             )?,
         };
-        let do_menu = SubmenuBuilder::new(app, "做点啥")
+        let do_menu = SubmenuBuilder::new(app, lang.text("做点啥"))
             .items(&[&head_stack, &partner_action])
-            .text("interact-cheek-rub", "揉脸")
-            .text("interact-stretch", "伸懒腰")
-            .text("interact-whistle", "吹口哨")
+            .text("interact-cheek-rub", lang.text("揉脸"))
+            .text("interact-stretch", lang.text("伸懒腰"))
+            .text("interact-whistle", lang.text("吹口哨"))
             .items(&[&exclusive_interact])
             .build()?;
-        let work_menu = SubmenuBuilder::new(app, "工作态")
-            .text("interact-ai-think", "托腮思考")
-            .text("interact-ai-type", "专注敲键")
-            .text("interact-ai-raise", "举爪提醒")
-            .text("interact-ai-celebrate", "开心庆祝")
-            .text("interact-ai-crazy", "懊恼抓狂")
+        let work_menu = SubmenuBuilder::new(app, lang.text("工作态"))
+            .text("interact-ai-think", lang.text("托腮思考"))
+            .text("interact-ai-type", lang.text("专注敲键"))
+            .text("interact-ai-raise", lang.text("举爪提醒"))
+            .text("interact-ai-celebrate", lang.text("开心庆祝"))
+            .text("interact-ai-crazy", lang.text("懊恼抓狂"))
             .build()?;
-        let interact_menu = SubmenuBuilder::new(app, "互动")
+        let interact_menu = SubmenuBuilder::new(app, lang.text("互动"))
             .items(&[&eat_menu, &drink_menu, &do_menu, &work_menu])
             .build()?;
         builder = builder.items(&[&partner_help, &interact_menu]);
     } else if !meta.menu_actions.is_empty() {
-        let mut sub = SubmenuBuilder::new(app, "互动");
+        let mut sub = SubmenuBuilder::new(app, lang.text("互动"));
         for action in &meta.menu_actions {
             let item_id = format!("act:{}:{}", meta.selection_version, action.id);
             sub = sub.text(item_id, &action.label);
@@ -166,10 +186,10 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
     }
 
     let context_menu = builder
-        .text("visibility", "隐藏桌宠")
+        .text("visibility", lang.text("隐藏桌宠"))
         .items(&[&pause, &click_through])
         .separator()
-        .text("quit", "退出")
+        .text("quit", lang.text("退出"))
         .build()?;
     *lock_unpoisoned(&desktop.context_menu) = Some(ContextMenu {
         menu: context_menu,
@@ -182,24 +202,78 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) fn setup_tray(app: &App, tray: &TrayIcon) -> tauri::Result<()> {
     let desktop = app.state::<Desktop>();
-    let click_through = desktop.click_through.load(Ordering::Relaxed);
-    let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
+    let lang = desktop.language();
+    let item =
+        |id: &str, label: &str| MenuItem::with_id(app, id, lang.text(label), true, None::<&str>);
     let items = TrayItems {
-        visibility: item("visibility", "隐藏桌宠")?,
-        pause: item("pause-input", "暂停键鼠响应")?,
-        click_through: item("click-through", click_through_label(click_through))?,
+        settings: item("settings", "设置…")?,
+        visibility: item(
+            "visibility",
+            visibility_label(desktop.visible.load(Ordering::Relaxed)),
+        )?,
+        pause: item(
+            "pause-input",
+            pause_label(desktop.paused.load(Ordering::Relaxed)),
+        )?,
+        click_through: item(
+            "click-through",
+            click_through_label(desktop.click_through.load(Ordering::Relaxed)),
+        )?,
+        reset: item("reset-position", "重置位置")?,
+        quit: item("quit", "退出")?,
     };
     let menu = MenuBuilder::new(app)
-        .text("settings", "设置…")
+        .items(&[&items.settings])
         .separator()
-        .items(&[&items.visibility, &items.pause, &items.click_through])
-        .text("reset-position", "重置位置")
+        .items(&[
+            &items.visibility,
+            &items.pause,
+            &items.click_through,
+            &items.reset,
+        ])
         .separator()
-        .text("quit", "退出")
+        .items(&[&items.quit])
         .build()?;
     tray.set_menu(Some(menu))?;
+    let _ = tray.set_tooltip(Some(lang.text("一二和布布")));
     let _ = desktop.tray_items.set(items);
     Ok(())
+}
+
+// Update the existing tray items in place. The pet may be hidden or paused.
+pub(super) fn refresh_language(app: &AppHandle, desktop: &Desktop) {
+    let lang = desktop.language();
+    if let Some(items) = desktop.tray_items.get() {
+        let visible = desktop.visible.load(Ordering::Relaxed);
+        let paused = desktop.paused.load(Ordering::Relaxed);
+        let through = desktop.click_through.load(Ordering::Relaxed);
+        for (item, label) in [
+            (&items.settings, "设置…"),
+            (&items.visibility, visibility_label(visible)),
+            (&items.pause, pause_label(paused)),
+            (&items.click_through, click_through_label(through)),
+            (&items.reset, "重置位置"),
+            (&items.quit, "退出"),
+        ] {
+            if let Err(error) = item.set_text(lang.text(label)) {
+                eprintln!("failed to translate tray item: {error}");
+            }
+        }
+    }
+    if let Some(tray) = app.tray_by_id("pet-tray") {
+        let _ = tray.set_tooltip(Some(lang.text("一二和布布")));
+    }
+    for config in &app.config().app.windows {
+        if let Some(window) = app.get_webview_window(&config.label) {
+            let _ = window.set_title(lang.text(&config.title));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = rebuild_linux_context_menu(app, desktop) {
+        eprintln!("failed to translate context menu: {error}");
+    }
+    #[cfg(target_os = "macos")]
+    crate::dock_menu::set_language(lang);
 }
 
 #[cfg(target_os = "linux")]
@@ -256,7 +330,9 @@ pub(super) fn menu_action_for_id(
         "interact-cheek-kiss" if character == Character::一二 => {
             MenuAction::Interact(PetInteraction::CheekKiss)
         }
-        "interact-nuzzle" if character == Character::布布 => MenuAction::Interact(PetInteraction::Nuzzle),
+        "interact-nuzzle" if character == Character::布布 => {
+            MenuAction::Interact(PetInteraction::Nuzzle)
+        }
         "interact-exclusive" => match character {
             Character::一二 => MenuAction::Interact(PetInteraction::Makeup),
             Character::布布 => MenuAction::Interact(PetInteraction::NosePick),
@@ -277,7 +353,10 @@ pub(super) fn menu_action_for_id(
 pub(super) fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let desktop = app.state::<Desktop>();
     let id = event.id().as_ref();
-    let character = if matches!(id, "interact-exclusive" | "interact-nuzzle" | "interact-cheek-kiss") {
+    let character = if matches!(
+        id,
+        "interact-exclusive" | "interact-nuzzle" | "interact-cheek-kiss"
+    ) {
         lock_unpoisoned(&desktop.file).saved.preferences.character
     } else {
         Character::default()
@@ -462,11 +541,7 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             }
             MenuAction::Pause | MenuAction::Resume => {
                 let paused = matches!(action, MenuAction::Pause);
-                let label = if paused {
-                    "恢复键鼠响应"
-                } else {
-                    "暂停键鼠响应"
-                };
+                let label = desktop.language().text(pause_label(paused));
                 desktop.paused.store(paused, Ordering::Relaxed);
                 let _ = window.emit("pet-input-enabled", desktop.input_enabled());
                 if let Some(items) = desktop.tray_items.get() {
@@ -490,7 +565,7 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                     }
                 }
                 desktop.click_through.store(enabled, Ordering::Relaxed);
-                let label = click_through_label(enabled);
+                let label = desktop.language().text(click_through_label(enabled));
                 if let Some(items) = desktop.tray_items.get() {
                     items.click_through.set_text(label)?;
                 }

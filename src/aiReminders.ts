@@ -1,3 +1,4 @@
+import { named, t } from './i18n';
 import { tauri } from './desktopApi';
 import { fillRoundRect, oval, scene } from './drawUtils';
 
@@ -14,6 +15,11 @@ export interface AiSnapshot {
   claude: Counts;
   notice: { tool: Tool; kind: Kind } | null;
 }
+
+function sessionsRunning(active: number) {
+  return active === 1 ? t('1 个会话运行中') : named('{name} 个会话运行中', String(active));
+}
+
 const labels = { codex: 'Codex', claude: 'Claude Code' };
 const tools = ['codex', 'claude'] as const;
 const activityLabels: Partial<Record<Kind, string>> = {
@@ -240,13 +246,13 @@ export class AiReminders {
       const protectedPrompt = pending > 0 || Boolean(this.transient) || this.bubble?.kind === 'attention';
       let text = '';
       if (attention) {
-        text = pending > 1 ? '还有 ' + pending + ' 项待确认' : label + ' 等你确认';
+        text = pending > 1 ? named('还有 {name} 项待确认', String(pending)) : label + ' ' + t('等你确认');
       } else if (!protectedPrompt) {
-        if (report) text = label + ' ' + report;
-        if (kind === 'failed') text = label + ' 本轮失败';
-        if (kind === 'end' && (!preferences.team || !active)) text = label + ' 本轮已结束';
-        if (kind === 'start' && preferences.team && active > 1) text = active + ' 个会话运行中';
-        if (kind === 'join' && preferences.team && workers === 1) text = label + ' 开始协作';
+        if (report) text = label + ' ' + t(report);
+        if (kind === 'failed') text = label + ' ' + t('本轮失败');
+        if (kind === 'end' && (!preferences.team || !active)) text = label + ' ' + t('本轮已结束');
+        if (kind === 'start' && preferences.team && active > 1) text = sessionsRunning(active);
+        if (kind === 'join' && preferences.team && workers === 1) text = label + ' ' + t('开始协作');
       }
       if (text && !this.actionsOnly) {
         this.clearBubble();
@@ -291,16 +297,19 @@ export class AiReminders {
     if (this.bubble) lines.push(this.bubble.text);
     if (live) {
       const phase = codex.pending ? '等你确认' : codex.working ? '工作中' : '思考中';
-      lines.push('Codex · ' + codex.active + ' 个会话 · ' + phase);
+      const sessions = codex.active === 1 ? t('1 个会话') : codex.active + ' ' + t('个会话');
+      lines.push('Codex · ' + sessions + ' · ' + t(phase));
     }
     if (hovering) {
       for (const tool of tools) {
         const { active, pending, workers } = this.state[tool];
-        if (this.lastEnded === tool && this.bubble?.tool !== tool) lines.push(labels[tool] + ' 本轮已结束');
+        if (this.lastEnded === tool && this.bubble?.tool !== tool) lines.push(labels[tool] + ' ' + t('本轮已结束'));
         if (!active || (this.bubble?.tool === tool && this.bubble.kind === 'attention')) continue;
-        const summary = pending ? pending + ' 项待确认'
-          : workers ? active + ' 会话 · ' + workers + ' 子任务' : active + ' 个会话运行中';
-        const recent = !pending && this.activity[tool] ? ' · 最近' + this.activity[tool] : '';
+        const summary = pending ? pending + ' ' + t('项待确认')
+          : workers ? (active === 1 ? t('1 会话') : active + ' ' + t('会话'))
+            + ' · ' + (workers === 1 ? t('1 子任务') : workers + ' ' + t('子任务'))
+          : sessionsRunning(active);
+        const recent = !pending && this.activity[tool] ? ' · ' + named('最近{name}', t(this.activity[tool])) : '';
         lines.push(labels[tool] + ' · ' + summary + recent);
       }
     }

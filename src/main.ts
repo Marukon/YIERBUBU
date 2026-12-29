@@ -1,3 +1,4 @@
+import { bindPageLanguage, language, languageOf, named, t } from './i18n';
 import './style.css';
 import { AiReminders, AiReactionEvent } from './aiReminders';
 import { idleInterval, MotionCadence } from './renderCadence';
@@ -67,7 +68,7 @@ const sweatDelayMs = 3_000;
 const sweatFadeMs = 240;
 const passThroughHoverOpacity = 50;
 const passThroughHoverRecheckMs = 100;
-const restReminderAnnouncement = '休息时间到';
+const setLanguage = bindPageLanguage();
 
 type PetAction =
   | { kind: 'key' | 'backgroundKey'; code: string; down: boolean }
@@ -118,6 +119,12 @@ async function startBearScene(
   status: HTMLParagraphElement,
   characters: HTMLFieldSetElement,
 ): Promise<void> {
+  const languageSelect = document.querySelector<HTMLSelectElement>('#language')!;
+  function displayLanguage(value?: string) {
+    setLanguage(value);
+    languageSelect.value = language;
+    if (tauri) canvas.title = t('按住头顶揉一揉，按住左脸颊捏一捏，拖动身体或键盘移动桌宠，右键打开桌宠菜单');
+  }
   const header = characters.closest('header')!;
   const stage = canvas.closest<HTMLDivElement>('.scene-stage')!;
   let sceneTop = 0;
@@ -298,6 +305,7 @@ async function startBearScene(
         cadence.reset();
       }).catch(console.error);
       const settings = await core.invoke<PetSettings>('get_pet_settings');
+      displayLanguage(settings.preferences.language);
       sceneTop = settings.sceneTop ?? 0;
       if (sceneTop) {
         // Keep the controls and pointer coordinates on the original stage.
@@ -342,7 +350,7 @@ async function startBearScene(
       console.error('读取桌宠设置失败', error);
     }
     canvas.tabIndex = 0;
-    canvas.title = '按住头顶揉一揉，按住左脸颊捏一捏，拖动身体或键盘移动桌宠，右键打开桌宠菜单';
+    if (!canvas.title) canvas.title = t('按住头顶揉一揉，按住左脸颊捏一捏，拖动身体或键盘移动桌宠，右键打开桌宠菜单');
     canvas.addEventListener('contextmenu', (event) => {
       event.preventDefault();
       resetMouseButtons();
@@ -354,10 +362,17 @@ async function startBearScene(
         viewportHeight: window.innerHeight,
       }).catch((error: unknown) => {
         console.error('打开桌宠菜单失败', error);
-        status.textContent = '打开桌宠菜单失败';
+        status.textContent = t('打开桌宠菜单失败');
       });
     });
   } else {
+    try { displayLanguage(localStorage.getItem('language') ?? undefined); } catch { /* Storage may be disabled. */ }
+    languageSelect.addEventListener('change', () => {
+      displayLanguage(languageSelect.value);
+      try { localStorage.setItem('language', language); } catch { /* Keep the in-memory choice. */ }
+      updateSceneLabel();
+      render();
+    });
     projectionControl.addEventListener('change', () => setProjectionEnabled(projectionControl.checked));
     layoutControl?.addEventListener('change', () => {
       if (isKeyboardLayout(layoutControl.value)) setKeyboardLayout(layoutControl.value);
@@ -595,14 +610,14 @@ async function startBearScene(
     clearKeyProjections();
     clearMouseClickEffects();
     updateSceneLabel();
-    status.textContent = rest.current?.phase === 'rubbing' ? restReminderAnnouncement : `${character}${idleDescription(kind)}`;
+    status.textContent = rest.current?.phase === 'rubbing' ? t('休息时间到') : describe(idleDescription(kind));
   }
 
   function beginIdleExit(now: number, queueSleep = false, keepMode = true): void {
     if (!idle.active) return;
-    const previousText = `${character}${idleDescription(idle.active.kind)}`;
+    const previousText = describe(idleDescription(idle.active.kind));
     idle.leave(now, character, queueSleep, keepMode);
-    if (status.textContent === previousText || status.textContent === restReminderAnnouncement) status.textContent = '';
+    if (status.textContent === previousText || status.textContent === t('休息时间到')) status.textContent = '';
     updateSceneLabel();
   }
 
@@ -930,22 +945,26 @@ async function startBearScene(
     return characters.querySelector<HTMLInputElement>('input:checked')?.value === '布布' ? '布布' : '一二';
   }
 
+  function describe(action: string): string {
+    return t(character) + (language === 'en' ? ' ' : '') + t(action);
+  }
+
   function updateSceneLabel(): void {
     if (activeVectorRuntime) {
       canvas.setAttribute('aria-label', runtimeHost.member.name);
       return;
     }
-    const label = exitStartedAt !== null || pendingExit ? `${character}正在蹬桌下班`
-      : entranceStartedAt !== null ? `${character}正在从键盘后粗现`
-      : interactions.handoff ? `${character}正在交接给${interactions.handoff.to}`
-      : teamSession ? `${character}${teamDescription}`
-      : headphones.phase === 'puttingOn' ? `${character}正在戴上耳机`
-      : headphones.phase === 'takingOff' ? `${character}正在摘下耳机`
-      : cheekPinchGesture ? `${character}正在被捏脸`
-      : idle.active === null && music.active && headphones.phase === 'wearing' ? `${character}正在听歌`
+    const label = exitStartedAt !== null || pendingExit ? describe('正在蹬桌下班')
+      : entranceStartedAt !== null ? describe('正在从键盘后粗现')
+      : interactions.handoff ? describe(named('正在交接给{name}', t(interactions.handoff.to)))
+      : teamSession ? describe(teamDescription)
+      : headphones.phase === 'puttingOn' ? describe('正在戴上耳机')
+      : headphones.phase === 'takingOff' ? describe('正在摘下耳机')
+      : cheekPinchGesture ? describe('正在被捏脸')
+      : idle.active === null && music.active && headphones.phase === 'wearing' ? describe('正在听歌')
       : idle.active === null
-        ? (headphones.isVisiblyWorn() ? `${character}戴着耳机坐在键盘和鼠标前` : `${character}坐在键盘和鼠标前`)
-        : `${character}${idleDescription(idle.active.kind)}`;
+        ? (headphones.isVisiblyWorn() ? describe('戴着耳机坐在键盘和鼠标前') : describe('坐在键盘和鼠标前'))
+        : describe(idleDescription(idle.active.kind));
     canvas.setAttribute('aria-label', label);
   }
 
@@ -1002,7 +1021,7 @@ async function startBearScene(
       character = arrived;
       syncActiveMember(legacyCharacterToRef(character).memberId);
       updateSceneLabel();
-      status.textContent = `已选择${character}`;
+      status.textContent = named('已选择{name}', t(character));
     }
     // 快速切回时先完成当前交接，再按最后一次选择继续。
     if (!interactions.handoff && interactions.selected !== character && !idle.deskPoseAt(now, character)
@@ -1014,7 +1033,7 @@ async function startBearScene(
         character = interactions.selected;
         syncActiveMember(targetMemberId);
         updateSceneLabel();
-        status.textContent = `已选择${character}`;
+        status.textContent = named('已选择{name}', t(character));
         return;
       }
       // The current selection is authoritative even if it changed during take-off.
@@ -1026,7 +1045,7 @@ async function startBearScene(
       }
       interactions.beginHandoff(now, handoffPlan.durationMs);
       updateSceneLabel();
-      status.textContent = `正在切换到${interactions.selected}`;
+      status.textContent = named('正在切换到{name}', t(interactions.selected));
     }
   }
 
@@ -1568,7 +1587,7 @@ async function startBearScene(
   }
 
   function updateInput(motion: KeyMotion): void {
-    status.textContent = `${character}${motion.holds > 0 ? '按下' : '松开'} ${motion.key.label} 键`;
+    status.textContent = describe(named(motion.holds > 0 ? '按下 {name} 键' : '松开 {name} 键', motion.key.label));
     scheduleMotion();
   }
 
@@ -1695,7 +1714,7 @@ async function startBearScene(
         if (!fishingFrameVisible && !interactions.handoff && entranceStartedAt === null && exitStartedAt === null && teamSession === null) {
           addMouseClickEffect(mouseClickEffects, button, mouse, workstation.devicesFacePet, performance.now());
         }
-        status.textContent = `${character}点击鼠标${mouseButtonLabels[button]}`;
+        status.textContent = describe(`点击鼠标${mouseButtonLabels[button]}`);
       }
       scheduleMotion();
       return;
@@ -1874,7 +1893,7 @@ async function startBearScene(
       cheekPinchGesture = null;
       if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
       canvas.classList.remove('head-rubbing');
-      if (status.textContent === `正在捏${character}的脸`) status.textContent = '';
+      if (status.textContent === named('正在捏{name}的脸', t(character))) status.textContent = '';
     }
     if (immediate) {
       const wasActive = cheekPinch.amount > 0;
@@ -1993,7 +2012,7 @@ async function startBearScene(
         clearMouseClickEffects(80);
         canvas.classList.remove('head-rub-hover');
         canvas.classList.add('head-rubbing');
-        status.textContent = `正在捏${character}的脸`;
+        status.textContent = named('正在捏{name}的脸', t(character));
         updateSceneLabel();
         scheduleMotion();
       } else if (event.isPrimary && event.pointerType === 'mouse' && canRub && isOnHead(point)) {
@@ -2005,7 +2024,7 @@ async function startBearScene(
         clearMouseClickEffects(80);
         canvas.classList.remove('head-rub-hover');
         canvas.classList.add('head-rubbing');
-        status.textContent = `正在揉${character}的头`;
+        status.textContent = named('正在揉{name}的头', t(character));
         scheduleMotion();
       } else if (event.isPrimary) {
         resetMouseButtons();
@@ -2232,6 +2251,11 @@ async function startBearScene(
       clearMouseClickEffects();
     });
     void petWindow.listen<PetPreferences>('pet-preferences', ({ payload }) => {
+      if (payload.language && languageOf(payload.language) !== language) {
+        displayLanguage(payload.language);
+        updateSceneLabel();
+        render();
+      }
       if (payload.powerSaving !== undefined && payload.powerSaving !== lowPowerMode) {
         lowPowerMode = payload.powerSaving;
         if (lowPowerMode) stopAiReactions();

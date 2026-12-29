@@ -219,8 +219,9 @@
     <td width="50%" valign="top">
       <strong>🎛️ 独立设置窗口（右键角色 →「设置…」）</strong>
       <ul>
+        <li><strong>界面语言</strong>　在「常规」中选择简体中文、English 或繁體中文。设置、快捷菜单和系统托盘会立即切换，重启后保留选择。外置角色包的名称和动作标签保留作者原文。</li>
+        <li><strong>常规与启动</strong>：一键开关始终置顶、开机自启动；macOS 支持「在全屏应用上方显示」，Windows 支持在常规下方以管理员身份运行与自启的<strong>游戏模式</strong></li>
         <li><strong>角色与外观</strong>：实时交接切换「一二 / 布布」或外置角色包；支持 <code>25%–150%</code> 无级缩放与 <code>10%–100%</code> 透明度调节（鼠标穿透时悬停自动淡化至最高 <code>50%</code>）</li>
-        <li><strong>窗口与启动</strong>：一键开关始终置顶、开机自启动；macOS 支持「在全屏应用上方显示」，Windows 支持以管理员身份运行与自启的<strong>游戏模式</strong></li>
         <li><strong>键鼠与交互</strong>：开关 3D 按键投影（默认关闭），自定义 <code>87 / 98 / 104 / 108</code> 键布局与键鼠正反方向</li>
         <li><strong>休息提醒</strong>：自定义提醒间隔与触发条件</li>
         <li><strong>版本与更新</strong>：支持手动或启动自动检查更新（优先 GitCode，回退 GitHub），确认后安装；自建发布见 <a href="docs/release-guide.md">三平台发版指南</a></li>

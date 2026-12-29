@@ -26,17 +26,35 @@ extern void pet_dock_reset(void);
 + (void)resetPosition:(id)sender { (void)sender; pet_dock_reset(); }
 @end
 
+static NSArray<NSString *> *dockTitles;
+
+void set_pet_dock_titles(const char *const *titles) {
+    @autoreleasepool {
+        NSMutableArray<NSString *> *labels = [NSMutableArray arrayWithCapacity:4];
+        for (int i = 0; i < 4; i++) {
+            NSString *title = titles && titles[i] ? [NSString stringWithUTF8String:titles[i]] : nil;
+            [labels addObject:title ?: @""];
+        }
+        NSArray<NSString *> *copy = [labels copy];
+        if (NSThread.isMainThread) dockTitles = copy;
+        else dispatch_async(dispatch_get_main_queue(), ^{ dockTitles = copy; });
+    }
+}
+
 // AppKit asks its existing application delegate for this menu on the main thread.
 static NSMenu *petDockMenu(id delegate, SEL command, NSApplication *app) {
     (void)delegate;
     (void)command;
     (void)app;
+    NSArray<NSString *> *titles = dockTitles.count == 4
+        ? dockTitles
+        : @[@"设置…", @"显示桌宠", @"关闭鼠标穿透", @"重置位置"];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
-    [menu addItemWithTitle:@"设置…" action:@selector(openSettings:) keyEquivalent:@""].target = PetDockActions.class;
+    [menu addItemWithTitle:titles[0] action:@selector(openSettings:) keyEquivalent:@""].target = PetDockActions.class;
     [menu addItem:[NSMenuItem separatorItem]];
-    [menu addItemWithTitle:@"显示桌宠" action:@selector(showPet:) keyEquivalent:@""].target = PetDockActions.class;
-    [menu addItemWithTitle:@"关闭鼠标穿透" action:@selector(disablePassThrough:) keyEquivalent:@""].target = PetDockActions.class;
-    [menu addItemWithTitle:@"重置位置" action:@selector(resetPosition:) keyEquivalent:@""].target = PetDockActions.class;
+    [menu addItemWithTitle:titles[1] action:@selector(showPet:) keyEquivalent:@""].target = PetDockActions.class;
+    [menu addItemWithTitle:titles[2] action:@selector(disablePassThrough:) keyEquivalent:@""].target = PetDockActions.class;
+    [menu addItemWithTitle:titles[3] action:@selector(resetPosition:) keyEquivalent:@""].target = PetDockActions.class;
     return menu;
 }
 

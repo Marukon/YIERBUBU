@@ -134,6 +134,7 @@ pub(super) fn accessory_storage_key(selection: &CharacterSelection, accessory_id
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Preferences {
+    pub(super) language: super::Language,
     pub(super) character: Character,
     pub(super) scale: u16,
     pub(super) opacity: u16,
@@ -153,6 +154,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: super::Language::default(),
             character: Character::一二,
             scale: 100,
             opacity: 100,
@@ -173,6 +175,7 @@ impl Default for Preferences {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum PreferenceChange {
+    Language(super::Language),
     Character(Character),
     Scale(u16),
     Opacity(u16),

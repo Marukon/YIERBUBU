@@ -138,11 +138,8 @@ pub(super) fn set_visible(
     sync_pass_through_hover(window.app_handle());
     let _ = window.emit("pet-input-enabled", desktop.input_enabled());
     if let Some(items) = desktop.tray_items.get() {
-        items.visibility.set_text(if visible {
-            "隐藏桌宠"
-        } else {
-            "显示桌宠"
-        })?;
+        let label = super::tray_menu::visibility_label(visible);
+        items.visibility.set_text(desktop.language().text(label))?;
     }
     Ok(())
 }

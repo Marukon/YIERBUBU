@@ -1,9 +1,13 @@
 import './petMenu.css';
+import { bindPageLanguage, language, t, type Language } from './i18n';
 import type { Character } from './bearScene';
 import type { MenuActionSummary } from './characters/types';
 import { tauri, type CharacterSelection, type CharacterSelectionSnapshot, type PetPreferences } from './desktopApi';
 
+const setLanguage = bindPageLanguage();
+
 interface PetMenuState {
+  language?: Language;
   paused: boolean;
   teamActive?: boolean;
   partnerPresent?: boolean;
@@ -285,22 +289,23 @@ function scheduleCategorySwitch(category: CategoryId) {
   }, switchCategoryDelayMs);
 }
 
-function applyCharacter(character: Character, teamActive = false, partnerPresent = teamActive) {
+function applyCharacter({ character, teamActive = false, partnerPresent = teamActive, theme, switchLabel }: PetMenuState) {
   const isBubu = character === '布布';
   const partner = isBubu ? '一二' : '布布';
   document.documentElement.dataset.character = character;
-  document.documentElement.dataset.theme = isBubu ? 'cool' : 'warm';
-  switchCharacter.textContent = `让${partner}交班`;
-  partnerHelp.textContent = teamActive ? `让${partner}先撤` : `让${partner}帮忙`;
+  document.documentElement.dataset.theme = theme ?? (isBubu ? 'cool' : 'warm');
+  // The backend translates the switch target, which may be a pending selection.
+  switchCharacter.textContent = switchLabel || t(`让${partner}交班`);
+  partnerHelp.textContent = t(teamActive ? `让${partner}先撤` : `让${partner}帮忙`);
   partnerHelp.dataset.action = teamActive ? 'partnerLeave' : 'partnerHelp';
   headStackInteract.disabled = partnerPresent;
   headStackInteract.setAttribute('aria-disabled', String(partnerPresent));
   partnerInteract.disabled = partnerPresent;
   partnerInteract.setAttribute('aria-disabled', String(partnerPresent));
   partnerInteract.dataset.interact = isBubu ? 'nuzzle' : 'cheekKiss';
-  partnerInteract.textContent = isBubu ? '贴贴' : '亲亲';
+  partnerInteract.textContent = t(isBubu ? '贴贴' : '亲亲');
   exclusiveInteract.dataset.interact = isBubu ? 'nosePick' : 'makeup';
-  exclusiveInteract.textContent = isBubu ? '抠鼻屎' : '补妆';
+  exclusiveInteract.textContent = t(isBubu ? '抠鼻屎' : '补妆');
 }
 
 function applyMenuState(state: PetMenuState) {
@@ -311,17 +316,13 @@ function applyMenuState(state: PetMenuState) {
     hasInteractSubmenu = true;
     partnerHelp.hidden = false;
     interactTrigger.hidden = false;
-    const teamActive = Boolean(state.teamActive);
-    const partnerPresent = Boolean(state.partnerPresent ?? teamActive);
-    applyCharacter(state.character, teamActive, partnerPresent);
-    if (state.switchLabel) switchCharacter.textContent = state.switchLabel;
-    if (state.theme) document.documentElement.dataset.theme = state.theme;
+    applyCharacter(state);
     return;
   }
 
   delete document.documentElement.dataset.character;
   document.documentElement.dataset.theme = state.theme === 'cool' ? 'cool' : 'warm';
-  switchCharacter.textContent = state.switchLabel || '切换搭档';
+  switchCharacter.textContent = state.switchLabel || t('切换搭档');
   partnerHelp.hidden = true;
 
   const actions = state.menuActions ?? [];
@@ -382,9 +383,10 @@ async function syncWindowSize(metrics: MenuLayoutMetrics, layoutSeq: number): Pr
 async function runRefreshPass(): Promise<boolean> {
   const state = await tauri!.core.invoke<PetMenuState>('pet_menu_state');
   const { paused, expandLeft: left, layoutSeq = 0 } = state;
+  setLanguage(state.language);
   applyMenuState(state);
   if (left !== undefined) applyExpand(left);
-  pause.textContent = paused ? '恢复键鼠响应' : '暂停键鼠响应';
+  pause.textContent = t(paused ? '恢复键鼠响应' : '暂停键鼠响应');
   pause.dataset.action = paused ? 'resume' : 'pause';
   const metrics = measureMenuLayout();
   return syncWindowSize(metrics, layoutSeq);
@@ -592,8 +594,8 @@ const currentWindow = tauri?.window.getCurrentWindow();
 void currentWindow?.listen('pet-selection-target-changed', () => {
   void refresh().catch(console.error);
 }).catch(console.error);
-void currentWindow?.listen<PetPreferences>('pet-preferences', () => {
-  if (!usingCustomInteract) void refresh().catch(console.error);
+void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
+  if (!usingCustomInteract || (payload.language && payload.language !== language)) void refresh().catch(console.error);
 }).catch(console.error);
 void currentWindow?.listen<CharacterSelectionSnapshot>('pet-character-selection', () => {
   void refresh().catch(console.error);

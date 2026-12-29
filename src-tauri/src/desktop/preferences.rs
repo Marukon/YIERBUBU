@@ -221,9 +221,8 @@ pub fn set_macos_input(
     Ok(macos::sync(app, paused))
 }
 
-fn save_and_emit_preferences(
-    app: &AppHandle,
-    mut file: MutexGuard<'_, SettingsFile>,
+fn save_preferences(
+    file: &mut SettingsFile,
     rollback: impl FnOnce(&mut Preferences),
 ) -> Result<(), String> {
     if let Err(error) = file.save() {
@@ -233,10 +232,23 @@ fn save_and_emit_preferences(
     if let Some(task) = file.pending_save.take() {
         task.abort();
     }
+    Ok(())
+}
+
+fn save_and_emit_preferences(
+    app: &AppHandle,
+    mut file: MutexGuard<'_, SettingsFile>,
+    rollback: impl FnOnce(&mut Preferences),
+) -> Result<(), String> {
+    save_preferences(&mut file, rollback)?;
     let preferences = file.saved.preferences.clone();
     drop(file);
-    app.emit("pet-preferences", preferences)
-        .map_err(|error| error.to_string())
+    // A notification failure cannot undo a committed change. Keep the settings
+    // UI and native menus consistent with what will be loaded on next launch.
+    if let Err(error) = app.emit("pet-preferences", preferences) {
+        eprintln!("failed to notify windows of saved preferences: {error}");
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -292,6 +304,16 @@ pub fn set_pet_preference(
     let mut file = lock_unpoisoned(&desktop.file);
     match change {
         PreferenceChange::Character(_) => unreachable!(),
+        PreferenceChange::Language(value) => {
+            let previous = file.saved.preferences.language;
+            if value == previous {
+                return Ok(());
+            }
+            file.saved.preferences.language = value;
+            save_and_emit_preferences(&app, file, |prefs| prefs.language = previous)?;
+            super::tray_menu::refresh_language(&app, &desktop);
+            return Ok(());
+        }
         PreferenceChange::Scale(value) => file.saved.preferences.scale = value,
         PreferenceChange::Opacity(value) => {
             if !OPACITY_RANGE.contains(&value) {

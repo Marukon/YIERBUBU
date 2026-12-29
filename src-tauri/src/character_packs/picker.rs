@@ -1,27 +1,28 @@
+use crate::desktop::{Desktop, Language};
 use std::path::PathBuf;
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 
 /// Opens a native OS file dialog restricted to `.ybpack` character pack files,
 /// parented to the invoking Settings window when supported.
 /// Returns `Ok(None)` cleanly when the user cancels without any side effects.
 pub async fn pick_ybpack_file(window: WebviewWindow) -> Result<Option<PathBuf>, String> {
+    let lang = window.state::<Desktop>().language();
     #[cfg(windows)]
     {
         let owner_raw = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
-        tauri::async_runtime::spawn_blocking(move || pick_windows(owner_raw))
+        tauri::async_runtime::spawn_blocking(move || pick_windows(owner_raw, lang))
             .await
             .map_err(|e| e.to_string())?
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = window;
-        tauri::async_runtime::spawn_blocking(pick_macos)
+        tauri::async_runtime::spawn_blocking(move || pick_macos(lang))
             .await
             .map_err(|e| e.to_string())?
     }
     #[cfg(target_os = "linux")]
     {
-        pick_linux(&window).await
+        pick_linux(&window, lang).await
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -31,7 +32,7 @@ pub async fn pick_ybpack_file(window: WebviewWindow) -> Result<Option<PathBuf>, 
 }
 
 #[cfg(windows)]
-fn pick_windows(owner_raw: isize) -> Result<Option<PathBuf>, String> {
+fn pick_windows(owner_raw: isize, lang: Language) -> Result<Option<PathBuf>, String> {
     use windows::{
         core::{PCWSTR, PWSTR},
         Win32::{
@@ -60,15 +61,14 @@ fn pick_windows(owner_raw: isize) -> Result<Option<PathBuf>, String> {
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| format!("无法打开文件选择对话框: {e}"))?;
 
-            let title = to_wide("选择角色包 (.ybpack)");
+            let title = to_wide(lang.text("选择角色包 (.ybpack)"));
             let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
 
             let opts = dialog.GetOptions().unwrap_or_default();
-            let _ = dialog.SetOptions(
-                opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
-            );
+            let _ = dialog
+                .SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
 
-            let label = to_wide("YIERBUBU 角色包 (*.ybpack)");
+            let label = to_wide(lang.text("YIERBUBU 角色包 (*.ybpack)"));
             let pattern = to_wide("*.ybpack");
             let specs = [COMDLG_FILTERSPEC {
                 pszName: PCWSTR(label.as_ptr()),
@@ -105,17 +105,20 @@ fn pick_windows(owner_raw: isize) -> Result<Option<PathBuf>, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn pick_macos() -> Result<Option<PathBuf>, String> {
+fn pick_macos(lang: Language) -> Result<Option<PathBuf>, String> {
     use std::process::Command;
 
-    let script = r#"try
-        POSIX path of (choose file of type {"ybpack"} with prompt "选择角色包 (.ybpack)")
-    on error number -128
-        return ""
-    end try"#;
+    let script = r#"on run argv
+        try
+            return POSIX path of (choose file of type {"ybpack"} with prompt (item 1 of argv))
+        on error number -128
+            return ""
+        end try
+    end run"#;
     let output = Command::new("osascript")
         .arg("-e")
         .arg(script)
+        .arg(lang.text("选择角色包 (.ybpack)"))
         .output()
         .map_err(|e| format!("无法启动系统文件选择器: {e}"))?;
     if !output.status.success() {
@@ -130,7 +133,7 @@ fn pick_macos() -> Result<Option<PathBuf>, String> {
 }
 
 #[cfg(target_os = "linux")]
-async fn pick_linux(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
+async fn pick_linux(window: &WebviewWindow, lang: Language) -> Result<Option<PathBuf>, String> {
     use gtk::prelude::{FileChooserExt, NativeDialogExt};
 
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -139,14 +142,14 @@ async fn pick_linux(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
         .run_on_main_thread(move || {
             let parent = target.gtk_window().ok();
             let dialog = gtk::FileChooserNative::new(
-                Some("选择角色包 (.ybpack)"),
+                Some(lang.text("选择角色包 (.ybpack)")),
                 parent.as_ref(),
                 gtk::FileChooserAction::Open,
-                Some("导入"),
-                Some("取消"),
+                Some(lang.text("导入")),
+                Some(lang.text("取消")),
             );
             let filter = gtk::FileFilter::new();
-            filter.set_name(Some("YIERBUBU 角色包 (*.ybpack)"));
+            filter.set_name(Some(lang.text("YIERBUBU 角色包 (*.ybpack)")));
             filter.add_pattern("*.ybpack");
             dialog.add_filter(filter);
 
@@ -166,20 +169,23 @@ async fn pick_linux(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
         }
     }
 
-    tauri::async_runtime::spawn_blocking(pick_linux_cli_fallback)
+    tauri::async_runtime::spawn_blocking(move || pick_linux_cli_fallback(lang))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[cfg(target_os = "linux")]
-fn pick_linux_cli_fallback() -> Result<Option<PathBuf>, String> {
+fn pick_linux_cli_fallback(lang: Language) -> Result<Option<PathBuf>, String> {
     use std::process::Command;
 
     if let Ok(output) = Command::new("zenity")
         .args([
             "--file-selection",
-            "--title=选择角色包 (.ybpack)",
-            "--file-filter=YIERBUBU 角色包 (*.ybpack) | *.ybpack",
+            &format!("--title={}", lang.text("选择角色包 (.ybpack)")),
+            &format!(
+                "--file-filter={} | *.ybpack",
+                lang.text("YIERBUBU 角色包 (*.ybpack)")
+            ),
         ])
         .output()
     {
@@ -198,7 +204,11 @@ fn pick_linux_cli_fallback() -> Result<Option<PathBuf>, String> {
 
     let start_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     if let Ok(output) = Command::new("kdialog")
-        .args(["--getopenfilename", &start_dir, "*.ybpack|YIERBUBU 角色包"])
+        .args([
+            "--getopenfilename",
+            &start_dir,
+            &format!("*.ybpack|{}", lang.text("YIERBUBU 角色包")),
+        ])
         .output()
     {
         if output.status.success() {

@@ -181,7 +181,9 @@ fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
         .iter()
         .find(|window| window.label == "update")
         .expect("desktop update window is configured");
-    let window = WebviewWindowBuilder::from_config(app, config)?.build()?;
+    let window = WebviewWindowBuilder::from_config(app, config)?
+        .title(app.state::<Desktop>().language().text(&config.title))
+        .build()?;
     window.show()?;
     window.set_focus()
 }
@@ -320,15 +322,25 @@ pub async fn check_for_updates(window: WebviewWindow, app: AppHandle) -> ManualC
     }
 }
 
+#[derive(Serialize)]
+pub struct UpdateSnapshot {
+    language: desktop::Language,
+    #[serde(flatten)]
+    prompt: UpdatePromptState,
+}
+
 #[tauri::command]
 pub fn get_update_state(
     window: WebviewWindow,
     manager: State<'_, UpdaterManager>,
-) -> Result<Option<UpdatePromptState>, String> {
+) -> Result<Option<UpdateSnapshot>, String> {
     if window.label() != "update" {
         return Err("窗口无权读取更新状态".into());
     }
-    Ok(manager.prompt_snapshot())
+    Ok(manager.prompt_snapshot().map(|prompt| UpdateSnapshot {
+        language: window.state::<Desktop>().language(),
+        prompt,
+    }))
 }
 
 #[tauri::command]

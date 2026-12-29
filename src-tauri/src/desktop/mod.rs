@@ -1,3 +1,4 @@
+mod language;
 mod pet_menu;
 mod positioning;
 mod preferences;
@@ -28,6 +29,7 @@ use tauri::{
     App, AppHandle, Emitter, LogicalSize, Manager, WebviewWindow, WebviewWindowBuilder,
 };
 
+pub use self::language::Language;
 pub use self::preferences::*;
 pub use self::selection::*;
 use self::tray_menu::{click_through_label, handle_menu_event, setup_tray, TrayItems};
@@ -278,7 +280,8 @@ fn show_settings(app: &AppHandle) -> tauri::Result<()> {
         .iter()
         .find(|window| window.label == "settings")
         .expect("desktop settings window is configured");
-    let builder = WebviewWindowBuilder::from_config(app, config)?;
+    let builder = WebviewWindowBuilder::from_config(app, config)?
+        .title(desktop.language().text(&config.title));
     #[cfg(target_os = "macos")]
     let builder = builder.inner_size(config.width, MACOS_SETTINGS_HEIGHT);
     #[cfg(windows)]
@@ -526,6 +529,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             .filter(|c| matches!(c.label.as_str(), "settings" | "pet-menu"))
         {
             let builder = WebviewWindowBuilder::from_config(app, config)?
+                .title(initial.language.text(&config.title))
                 .visible(false)
                 .focused(false);
             if config.label == "settings" {
@@ -557,7 +561,9 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             let desktop = app.state::<Desktop>();
             desktop.click_through.store(false, Ordering::Relaxed);
             if let Some(items) = desktop.tray_items.get() {
-                let _ = items.click_through.set_text(click_through_label(false));
+                let _ = items
+                    .click_through
+                    .set_text(desktop.language().text(click_through_label(false)));
             }
         } else {
             sync_pass_through_hover(app.handle());

@@ -55,6 +55,22 @@ h2 {
   padding: 10px 0;
 }
 
+.switch-row input[type="checkbox"] {
+  flex-shrink: 0;
+}
+
+:lang(en) .switch-row select {
+  flex-shrink: 0;
+  max-width: 72%;
+}
+
+@media (max-width: 390px) {
+  :lang(en) #ai-actions .switch-row,
+  :lang(en) #update-section .switch-row {
+    flex-wrap: wrap;
+  }
+}
+
 .choice-row legend {
   float: left;
   margin-right: 8px;
@@ -209,6 +225,7 @@ h2 {
   color: #9c322e;
 }
 
+.always-on-top-row,
 .update-mode-row {
   border-top: 1px solid #f0e4dd;
 }

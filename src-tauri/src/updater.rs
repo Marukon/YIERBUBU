@@ -169,6 +169,8 @@ fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
     let manager = app.state::<UpdaterManager>();
     let _opening = lock_unpoisoned(&manager.window_lock);
     if let Some(window) = app.get_webview_window("update") {
+        #[cfg(target_os = "macos")]
+        crate::dock_menu::set_overlay(&window, app.state::<Desktop>().macos_over_fullscreen())?;
         window.unminimize()?;
         window.show()?;
         return window.set_focus();
@@ -184,6 +186,8 @@ fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::from_config(app, config)?
         .title(app.state::<Desktop>().language().text(&config.title))
         .build()?;
+    #[cfg(target_os = "macos")]
+    crate::dock_menu::set_overlay(&window, app.state::<Desktop>().macos_over_fullscreen())?;
     window.show()?;
     window.set_focus()
 }

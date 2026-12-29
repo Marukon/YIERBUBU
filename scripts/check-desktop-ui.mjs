@@ -2025,6 +2025,12 @@ async function runTests(port, baseUrl) {
           if (cmd === 'pick_character_pack_file') {
             return '/tmp/fake.ybpack';
           }
+          if (cmd === 'check_for_updates') {
+            if (window.__mockState.holdUpdateCheck) {
+              return new Promise((resolve) => { window.__mockState.resolveUpdateCheck = resolve; });
+            }
+            return { status: 'upToDate' };
+          }
           if (cmd === 'install_character_pack') {
             throw { code: 'ARCHIVE_CORRUPT', message: '压缩包损坏', field: 'archive' };
           }
@@ -2442,6 +2448,33 @@ async function runTests(port, baseUrl) {
     `);
     assert(compactSaved?.kind === 'keyboardLayout' && compactSaved?.value === '63',
       'Compact 63-key layout change not sent: ' + JSON.stringify(compactSaved));
+    const updateReset = await evalJson(`
+      const btn = document.querySelector('#update-check-action');
+      const latest = document.querySelector('#update-check-latest');
+      btn.click();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const afterUpToDate = { btnHidden: btn.hidden, latestHidden: latest.hidden };
+      window.__mockState.emit('pet-settings-shown', null);
+      const afterReopen = { btnHidden: btn.hidden, btnDisabled: btn.disabled, latestHidden: latest.hidden };
+      window.__mockState.holdUpdateCheck = true;
+      btn.click();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      window.__mockState.emit('pet-settings-shown', null);
+      const duringCheck = { btnHidden: btn.hidden, btnDisabled: btn.disabled };
+      window.__mockState.resolveUpdateCheck({ status: 'upToDate' });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      window.__mockState.holdUpdateCheck = false;
+      window.__mockState.emit('pet-settings-shown', null);
+      return { afterUpToDate, afterReopen, duringCheck, finalHidden: btn.hidden };
+    `);
+    assert(
+      updateReset.afterUpToDate.btnHidden === true && updateReset.afterUpToDate.latestHidden === false
+      && updateReset.afterReopen.btnHidden === false && updateReset.afterReopen.btnDisabled === false
+      && updateReset.afterReopen.latestHidden === true
+      && updateReset.duringCheck.btnHidden === false && updateReset.duringCheck.btnDisabled === true
+      && updateReset.finalHidden === false,
+      'Settings reopen update-check reset failed: ' + JSON.stringify(updateReset),
+    );
     results.push('desktop-settings-pack-ui', 'settings-languages');
   });
 

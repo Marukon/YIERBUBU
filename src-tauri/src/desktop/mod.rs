@@ -138,6 +138,11 @@ impl Desktop {
         true
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn macos_over_fullscreen(&self) -> bool {
+        lock_unpoisoned(&self.file).saved.macos_over_fullscreen
+    }
+
     pub fn update_mode(&self) -> UpdateMode {
         lock_unpoisoned(&self.file).saved.preferences.update_mode
     }
@@ -265,13 +270,14 @@ fn show_settings(app: &AppHandle) -> tauri::Result<()> {
     let desktop = app.state::<Desktop>();
     let _opening = lock_unpoisoned(&desktop.settings_window);
     if let Some(window) = app.get_webview_window("settings") {
+        let was_hidden = !window.is_visible().unwrap_or(true);
         #[cfg(target_os = "macos")]
-        {
-            let over_fullscreen = lock_unpoisoned(&desktop.file).saved.macos_over_fullscreen;
-            crate::dock_menu::set_overlay(&window, over_fullscreen)?;
-        }
+        crate::dock_menu::set_overlay(&window, desktop.macos_over_fullscreen())?;
         window.unminimize()?;
         window.show()?;
+        if was_hidden {
+            let _ = window.emit("pet-settings-shown", ());
+        }
         return window.set_focus();
     }
 
@@ -295,10 +301,7 @@ fn show_settings(app: &AppHandle) -> tauri::Result<()> {
     };
     let window = builder.build()?;
     #[cfg(target_os = "macos")]
-    {
-        let over_fullscreen = lock_unpoisoned(&desktop.file).saved.macos_over_fullscreen;
-        crate::dock_menu::set_overlay(&window, over_fullscreen)?;
-    }
+    crate::dock_menu::set_overlay(&window, desktop.macos_over_fullscreen())?;
     window.show()?;
     window.set_focus()
 }
@@ -334,7 +337,7 @@ fn set_over_fullscreen(app: &AppHandle, enabled: bool) -> tauri::Result<()> {
     } else {
         tauri::ActivationPolicy::Regular
     })?;
-    for label in ["main", "pet-menu", "settings"] {
+    for label in ["main", "pet-menu", "settings", "update"] {
         if let Some(window) = app.get_webview_window(label) {
             crate::dock_menu::set_overlay(&window, enabled)?;
         }
@@ -641,6 +644,17 @@ pub fn focus_existing(app: &AppHandle) {
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = window.show();
     let _ = window.unminimize();
+    #[cfg(windows)]
+    {
+        // Restoring a minimized window recalculates tao's extended styles and can bring back WS_EX_APPWINDOW.
+        windows_topmost::ensure_tool_window_style(&window);
+        if app
+            .try_state::<Desktop>()
+            .is_some_and(|desktop| desktop.always_on_top.load(Ordering::Relaxed))
+        {
+            windows_topmost::reassert_topmost(&window);
+        }
+    }
     let _ = window.set_focus();
 }
 

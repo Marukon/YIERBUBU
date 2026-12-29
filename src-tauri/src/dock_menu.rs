@@ -46,7 +46,13 @@ pub fn set_overlay(window: &tauri::WebviewWindow, enabled: bool) -> tauri::Resul
     window.run_on_main_thread(move || {
         let result = target.ns_window().map(|native| {
             // SAFETY: `run_on_main_thread` executes on the AppKit main thread while `target` retains the live window.
-            unsafe { set_pet_overlay(native, enabled, target.label() == "settings") };
+            unsafe {
+                set_pet_overlay(
+                    native,
+                    enabled,
+                    matches!(target.label(), "settings" | "update"),
+                )
+            };
         });
         let _ = tx.send(result);
     })?;

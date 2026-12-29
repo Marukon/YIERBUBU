@@ -390,13 +390,18 @@ window.addEventListener('load', () => {
 
   // Confirm all expected physical keys exist in every layout.
   function checkTypingTargets(layout) {
+    const compact = layout === '63';
     const codes = [
-      'Escape', ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
+      'Escape',
+      ...(compact ? [] : Array.from({ length: 12 }, (_, i) => 'F' + (i + 1))),
       ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => 'Key' + letter),
       ...Array.from('0123456789', digit => 'Digit' + digit),
       'Backquote', 'Minus', 'Equal', 'Backspace', 'Tab', 'BracketLeft', 'BracketRight', 'Backslash',
       'CapsLock', 'Semicolon', 'Quote', 'Enter', 'ShiftLeft', 'Comma', 'Period', 'Slash', 'ShiftRight',
-      'ControlLeft', 'AltLeft', 'Space', 'Delete', 'Home', 'PageUp', 'PageDown',
+      'ControlLeft', 'AltLeft', 'Space',
+      ...(compact
+        ? ['AltRight', 'Fn', 'ControlRight', 'MetaRight', 'NumpadEnter']
+        : ['Delete', 'Home', 'PageUp', 'PageDown']),
       'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
     ];
     for (const code of codes) {
@@ -444,7 +449,7 @@ window.addEventListener('load', () => {
     checkTeamText();
     checkLegacyCanvas();
     checkFishingEars();
-    const layouts = ['87', '98', '104', '108'];
+    const layouts = ['63', '87', '98', '104', '108'];
     for (const layout of layouts) checkTypingTargets(layout);
     // Fractional device scales that exercise subpixel key edges.
     compare(337, '一二', '87', false);

@@ -4,7 +4,7 @@
  *
  * Uses a SINGLE compiled browser bundle (zero code changes between packs) to verify:
  *   - Full transition flow: Builtin(一二) -> 小叶(leaf) -> 小芽(bud) -> Builtin(一二)
- *   - V3:  Zero-registration packs (omitted & empty[]) across 87/98/104/108 layouts & both orientations,
+ *   - V3:  Zero-registration packs (omitted & empty[]) across 63/87/98/104/108 layouts & both orientations,
  *          typing, mouse clicks, blinking, rest reminder without animation, 0 hit regions, 0 menu/idle/random
  *   - V3a: Partial per-member registration (leaf vs bud), hit region removal on switch, stale event rejection
  *   - V3b: Animation independence (zero-reg instant show/exit, one-way handoff leaf->bud vs instant bud->leaf,

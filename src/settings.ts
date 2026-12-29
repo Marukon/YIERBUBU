@@ -925,6 +925,13 @@ form.addEventListener('change', (event) => {
   });
 });
 
+void tauri?.window.getCurrentWindow().listen('pet-settings-shown', () => {
+  if (!updateChecking) {
+    resetUpdateCheckButton();
+    clearUpdateMessage();
+  }
+}).catch(console.error);
+
 void tauri?.window.getCurrentWindow().listen<PetPreferences>('pet-preferences', ({ payload }) => {
   savedLegacyHeadphones = payload.headphones === true;
   savedAccessories = { ...(payload.accessories ?? {}) };

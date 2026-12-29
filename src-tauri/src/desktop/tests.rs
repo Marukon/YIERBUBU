@@ -98,11 +98,37 @@ fn power_saving_is_opt_in_and_survives_reload() {
 }
 
 #[test]
+fn tray_icon_style_uses_settings_wire_format() {
+    let mut prefs: Preferences = serde_json::from_str(r#"{"opacity":60}"#).unwrap();
+    assert_eq!(prefs.tray_icon_style, TrayIconStyle::Color);
+    let unknown: Preferences =
+        serde_json::from_str(r#"{"opacity":60,"trayIconStyle":"unknown"}"#).unwrap();
+    assert_eq!(unknown.tray_icon_style, TrayIconStyle::Color);
+    assert_eq!(unknown.opacity, 60);
+    for (value, expected) in [
+        ("monochrome", TrayIconStyle::Monochrome),
+        ("color", TrayIconStyle::Color),
+    ] {
+        let change = serde_json::json!({"kind":"trayIconStyle","value":value});
+        let PreferenceChange::TrayIconStyle(style) = serde_json::from_value(change).unwrap() else {
+            panic!("expected a tray icon change");
+        };
+        prefs.tray_icon_style = style;
+        let saved = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(saved["trayIconStyle"], value);
+        let restored: Preferences = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.tray_icon_style, expected);
+        assert_eq!(restored.opacity, 60);
+    }
+}
+
+#[test]
 fn saved_settings_defaults_and_round_trips_click_through() {
     let legacy: SavedSettings = serde_json::from_str("{}").unwrap();
     assert!(!legacy.click_through);
     assert!(!legacy.preferences.headphones);
     assert_eq!(legacy.preferences.language, Language::Simplified);
+    assert_eq!(legacy.preferences.tray_icon_style, TrayIconStyle::Color);
     assert_eq!(legacy.preferences.update_mode, UpdateMode::Manual);
     assert_eq!(legacy.preferences.rest_reminder, RestReminder::default());
     assert_eq!(legacy.ignored_update_version, None);
@@ -115,6 +141,7 @@ fn saved_settings_defaults_and_round_trips_click_through() {
     let saved = SavedSettings {
         preferences: Preferences {
             language: Language::Traditional,
+            tray_icon_style: TrayIconStyle::Monochrome,
             headphones: true,
             update_mode: UpdateMode::Auto,
             rest_reminder,
@@ -129,6 +156,7 @@ fn saved_settings_defaults_and_round_trips_click_through() {
     assert!(decoded.click_through);
     assert!(decoded.preferences.headphones);
     assert_eq!(decoded.preferences.language, Language::Traditional);
+    assert_eq!(decoded.preferences.tray_icon_style, TrayIconStyle::Monochrome);
     assert_eq!(decoded.preferences.update_mode, UpdateMode::Auto);
     assert_eq!(decoded.preferences.rest_reminder, rest_reminder);
     assert_eq!(decoded.ignored_update_version.as_deref(), Some("0.2.0"));

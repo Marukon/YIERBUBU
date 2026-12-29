@@ -30,6 +30,7 @@ import {
   type PetSettings,
   type PreferenceChange,
   type RestReminderPreferences,
+  type TrayIconStyle,
   type UpdateMode,
 } from './desktopApi';
 import { defaultKeyboardLayout, isKeyboardLayout } from './keyboard';
@@ -45,6 +46,8 @@ const appVersionLabel = document.querySelector<HTMLSpanElement>('#app-version')!
 const updateCheckAction = document.querySelector<HTMLButtonElement>('#update-check-action')!;
 const updateCheckLatest = document.querySelector<HTMLSpanElement>('#update-check-latest')!;
 const updateMessage = document.querySelector<HTMLParagraphElement>('#update-message')!;
+const trayIconSelect = document.querySelector<HTMLSelectElement>('#tray-icon-style')!;
+let savedTrayIconStyle: TrayIconStyle = 'color';
 const updateModeSelect = document.querySelector<HTMLSelectElement>('#update-mode')!;
 const ranges = (['scale', 'opacity'] as const).map((kind) => ({
   kind,
@@ -604,6 +607,8 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
   deviceDirection.value = String(preferences.devicesFacePet);
   keyboardLayout.value = isKeyboardLayout(preferences.keyboardLayout)
     ? preferences.keyboardLayout : defaultKeyboardLayout;
+  savedTrayIconStyle = preferences.trayIconStyle === 'monochrome' ? 'monochrome' : 'color';
+  trayIconSelect.value = savedTrayIconStyle;
   updateModeSelect.value = isUpdateMode(preferences.updateMode) ? preferences.updateMode : 'manual';
   macosOverFullscreen.hidden = overFullscreen === undefined;
   powerSaving.hidden = preferences.powerSaving === undefined;
@@ -752,6 +757,9 @@ macosInputAction.addEventListener('click', () => {
 });
 
 function preferenceFor(input: EventTarget | null): PreferenceChange | undefined {
+  if (input === trayIconSelect) {
+    return { kind: 'trayIconStyle', value: trayIconSelect.value === 'monochrome' ? 'monochrome' : 'color' };
+  }
   if (input === updateModeSelect && isUpdateMode(updateModeSelect.value)) {
     return { kind: 'updateMode', value: updateModeSelect.value };
   }
@@ -904,6 +912,10 @@ form.addEventListener('change', (event) => {
   }
   saving = saving.then(async () => {
     const ok = await savePreference(change);
+    if (change.kind === 'trayIconStyle') {
+      if (ok) savedTrayIconStyle = change.value;
+      else if (trayIconSelect.value === change.value) trayIconSelect.value = savedTrayIconStyle;
+    }
     if (!ok && change.kind === 'powerSaving' && powerSavingInput.checked === change.value) {
       powerSavingInput.checked = !change.value;
     }

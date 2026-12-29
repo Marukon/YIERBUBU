@@ -2029,6 +2029,11 @@ async function runTests(port, baseUrl) {
             throw { code: 'ARCHIVE_CORRUPT', message: '压缩包损坏', field: 'archive' };
           }
           if (cmd === 'set_pet_preference') {
+            if (args.change.kind === 'trayIconStyle') {
+              if (window.__mockState.failTrayIcon) throw new Error('Write failed');
+              window.__mockState.trayIconStyle = args.change.value;
+              return null;
+            }
             if (args.change.kind === 'language') {
               if (window.__mockState.failLanguage) throw new Error('Write failed');
               window.__mockState.language = args.change.value;
@@ -2357,6 +2362,23 @@ async function runTests(port, baseUrl) {
         || /听歌律动|漂浮音符/.test(document.body.textContent);
     `);
     assert(!musicControls, 'Retired music controls still present');
+    const trayStyles = await evalJson(`
+      const picker = document.querySelector('#tray-icon-style');
+      const values = [picker.value];
+      for (const [style, fail] of [['monochrome', false], ['color', true], ['color', false], ['monochrome', false]]) {
+        window.__mockState.failTrayIcon = fail;
+        picker.value = style;
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const change = window.__mockState.invokes.at(-1).args.change;
+        if (change.kind !== 'trayIconStyle' || change.value !== style || picker.value !== window.__mockState.trayIconStyle)
+          throw new Error('Tray style preference or rollback failed');
+        values.push(picker.value);
+      }
+      return values;
+    `);
+    assert(trayStyles.join() === 'color,monochrome,monochrome,color,monochrome', 'Unexpected tray icon styles: ' + trayStyles);
+    results.push('tray-icon-style');
     const languages = await evalJson(`
       const selector = document.querySelector('#language');
       const choice = document.querySelector('[data-ai-action="start"]');
@@ -2377,6 +2399,18 @@ async function runTests(port, baseUrl) {
             || document.querySelector('input[name="alwaysOnTop"]')?.closest('section') !== general
             || document.querySelector('#autostart')?.closest('section') !== general)
           throw new Error('Unexpected general section layout');
+        const tray = document.querySelector('#tray-icon-style');
+        if (tray.closest('section') !== general)
+          throw new Error('Language and tray icon must share a settings section');
+        const expected = {
+          en: ['Yier avatar', 'Match system'],
+          'zh-TW': ['一二頭像', '跟隨系統'],
+          'zh-CN': ['一二头像', '跟随系统'],
+        };
+        if (tray.value !== 'monochrome'
+            || tray.options[0].textContent !== expected[value][0]
+            || tray.selectedOptions[0].textContent !== expected[value][1])
+          throw new Error('Incorrect tray label or selection in ' + value);
         if (document.documentElement.scrollWidth > innerWidth) throw new Error('Settings overflow in ' + value);
         const dialog = document.querySelector('#ai-settings-dialog');
         dialog.showModal();

@@ -11,6 +11,7 @@ interface PetWindow {
   listen<T>(event: string, callback: (event: { payload: T }) => void): Promise<() => void>;
 }
 
+export type TrayIconStyle = 'color' | 'monochrome';
 export type UpdateMode = 'manual' | 'auto';
 
 export interface RestReminderPreferences {
@@ -27,6 +28,7 @@ export const defaultRestReminder: Readonly<RestReminderPreferences> = {
 
 export interface PetPreferences {
   language?: Language;
+  trayIconStyle?: TrayIconStyle;
   character: Character;
   scale: number;
   opacity: number;

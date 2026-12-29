@@ -263,6 +263,33 @@ pub fn set_pet_preference(
     }
     let main_window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
     match change {
+        PreferenceChange::TrayIconStyle(value) => {
+            let previous = lock_unpoisoned(&desktop.file).saved.preferences.tray_icon_style;
+            if previous == value {
+                return Ok(());
+            }
+            // Never hold the settings lock while calling the native tray.
+            let applied_dark = super::tray_icon::apply(&app, value)?;
+            let mut file = lock_unpoisoned(&desktop.file);
+            file.saved.preferences.tray_icon_style = value;
+            if let Err(error) = save_preferences(&mut file, |prefs| prefs.tray_icon_style = previous) {
+                drop(file);
+                if let Err(restore_error) = super::tray_icon::apply(&app, previous) {
+                    eprintln!("failed to restore tray icon: {restore_error}");
+                }
+                return Err(error);
+            }
+            drop(file);
+            // Re-sync if a theme broadcast flipped dark_tray before the new style was saved.
+            if value == super::TrayIconStyle::Monochrome
+                && desktop.dark_tray.load(Ordering::Acquire) != applied_dark
+            {
+                if let Err(error) = super::tray_icon::apply(&app, value) {
+                    eprintln!("failed to update tray theme: {error}");
+                }
+            }
+            return Ok(());
+        }
         PreferenceChange::Character(value) => {
             return dispatch_character_activation(&app, &desktop, value.to_selection())
                 .map(|_| ())
@@ -303,7 +330,7 @@ pub fn set_pet_preference(
     }
     let mut file = lock_unpoisoned(&desktop.file);
     match change {
-        PreferenceChange::Character(_) => unreachable!(),
+        PreferenceChange::Character(_) | PreferenceChange::TrayIconStyle(_) => unreachable!(),
         PreferenceChange::Language(value) => {
             let previous = file.saved.preferences.language;
             if value == previous {

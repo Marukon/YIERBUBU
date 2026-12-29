@@ -67,6 +67,15 @@ pub enum KeyboardLayout {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub enum TrayIconStyle {
+    Monochrome,
+    #[default]
+    #[serde(other)]
+    Color,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum UpdateMode {
     #[default]
     Manual,
@@ -135,6 +144,7 @@ pub(super) fn accessory_storage_key(selection: &CharacterSelection, accessory_id
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Preferences {
     pub(super) language: super::Language,
+    pub(super) tray_icon_style: TrayIconStyle,
     pub(super) character: Character,
     pub(super) scale: u16,
     pub(super) opacity: u16,
@@ -155,6 +165,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             language: super::Language::default(),
+            tray_icon_style: TrayIconStyle::default(),
             character: Character::一二,
             scale: 100,
             opacity: 100,
@@ -176,6 +187,7 @@ impl Default for Preferences {
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum PreferenceChange {
     Language(super::Language),
+    TrayIconStyle(TrayIconStyle),
     Character(Character),
     Scale(u16),
     Opacity(u16),

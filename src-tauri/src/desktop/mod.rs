@@ -6,6 +6,7 @@ mod selection;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod tray_icon;
 mod tray_menu;
 mod visibility;
 #[cfg(windows)]
@@ -45,7 +46,7 @@ pub use self::pet_menu::*;
 pub use self::positioning::remember_position;
 #[cfg(target_os = "macos")]
 pub use self::positioning::screens_changed;
-pub use self::settings::{Character, PreferenceChange, UpdateMode};
+pub use self::settings::{Character, PreferenceChange, TrayIconStyle, UpdateMode};
 
 #[cfg(any(windows, target_os = "macos"))]
 use self::pet_menu::PetMenuAnchor;
@@ -90,6 +91,7 @@ pub struct Desktop {
     settings_focused: AtomicBool,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     tray_items: OnceLock<TrayItems>,
+    dark_tray: AtomicBool,
     #[cfg(any(windows, target_os = "macos"))]
     pet_menu_window: Mutex<()>,
     #[cfg(any(windows, target_os = "macos"))]
@@ -422,6 +424,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         settings_focused: AtomicBool::new(false),
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         tray_items: OnceLock::new(),
+        dark_tray: AtomicBool::new(false),
         #[cfg(any(windows, target_os = "macos"))]
         pet_menu_window: Mutex::new(()),
         #[cfg(any(windows, target_os = "macos"))]
@@ -515,6 +518,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             .expect("Linux tray is configured");
         setup_tray(app, &tray)?;
     }
+    tray_icon::setup(app.handle(), &window, initial.tray_icon_style);
     #[cfg(target_os = "linux")]
     setup_context_menu(app)?;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

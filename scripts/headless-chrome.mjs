@@ -26,12 +26,11 @@ export function findBrowserBinary(explicitPath) {
   for (const root of pwRoots) {
     if (!fs.existsSync(root)) continue;
     const dirs = fs.readdirSync(root).filter((d) => d.startsWith('chromium-') || d.startsWith('chromium_headless_shell-'));
-    // Prefer full chromium over headless_shell, newest revision first.
+    // Full Chromium can create a Windows search tray icon even in headless mode.
+    const preferred = process.platform === 'win32' ? 'chromium_headless_shell-' : 'chromium-';
     dirs.sort((a, b) => {
-      const aFull = a.startsWith('chromium-') ? 0 : 1;
-      const bFull = b.startsWith('chromium-') ? 0 : 1;
-      if (aFull !== bFull) return aFull - bFull;
-      return b.localeCompare(a, undefined, { numeric: true });
+      const priority = Number(b.startsWith(preferred)) - Number(a.startsWith(preferred));
+      return priority || b.localeCompare(a, undefined, { numeric: true });
     });
     for (const dir of dirs) {
       for (const rel of [
@@ -83,16 +82,16 @@ function waitForDevTools(proc, profile) {
       cleanup();
       reject(new Error(`Chrome startup failed (${proc.spawnfile}): ${reason}\n${output.trim() || 'No browser output.'}`));
     }
-    function ready(port) {
+    function ready(port, socketPath, host = '127.0.0.1') {
       cleanup();
-      resolve(Number(port));
+      resolve({ host, port: Number(port), socketPath });
     }
     const onError = error => fail(error.message);
     const onExit = (code, signal) => fail(`exited before DevTools was ready (${signal ?? 'code ' + code})`);
     const onData = chunk => {
       output = (output + chunk).slice(-8192);
-      const match = output.match(/DevTools listening on ws:\/\/[^/\s]+:(\d+)\//);
-      if (match) ready(match[1]);
+      const match = output.match(/DevTools listening on ws:\/\/([^/\s]+):(\d+)(\/devtools\/browser\/[\w-]+)\s/);
+      if (match) ready(match[2], match[3], match[1]);
     };
     proc.once('error', onError);
     proc.once('exit', onExit);
@@ -100,8 +99,8 @@ function waitForDevTools(proc, profile) {
     proc.stderr.on('data', onData);
     const poll = setInterval(() => {
       try {
-        const match = fs.readFileSync(portFile, 'utf8').match(/^(\d+)\r?\n/);
-        if (match) ready(match[1]);
+        const match = fs.readFileSync(portFile, 'utf8').match(/^(\d+)\r?\n(\/devtools\/browser\/[\w-]+)/);
+        if (match) ready(match[1], match[2]);
       } catch (error) {
         // Windows can briefly lock the file while Chrome writes its port.
         if (error.code !== 'ENOENT' && error.code !== 'EBUSY') fail(error.message);
@@ -123,18 +122,32 @@ export async function launchChrome(browserPath, extraArgs = []) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'yierbubu-chrome-'));
   let proc;
   let closed;
+  let devTools;
   async function close() {
     if (proc?.pid) {
-      // Let Chrome flush its profile. Child processes can hold the pipes open
-      // and finish writing Default/ after the main process emits 'exit'.
-      if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM');
+      let socket;
+      // SIGTERM is a forced termination on Windows. Ask only our private
+      // browser to exit normally so it can unregister any notification icons.
+      if (proc.exitCode === null && proc.signalCode === null) {
+        if (process.platform === 'win32' && devTools && typeof WebSocket !== 'undefined') {
+          socket = new WebSocket(`ws://${devTools.host}:${devTools.port}${devTools.socketPath}`);
+          socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+          socket.onerror = () => {
+            if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM');
+          };
+        } else {
+          proc.kill('SIGTERM');
+        }
+      }
       const timeout = setTimeout(() => {
+        socket?.close();
         if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
         proc.stdout.destroy();
         proc.stderr.destroy();
       }, 5000);
       await closed;
       clearTimeout(timeout);
+      socket?.close();
     }
     try {
       await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -147,11 +160,12 @@ export async function launchChrome(browserPath, extraArgs = []) {
     proc = spawn(browserPath, [
       '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
       '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
+      ...(process.platform === 'win32' ? ['--disable-features=OmniboxEverywhere'] : []),
       `--user-data-dir=${profile}`, ...extraArgs, 'about:blank',
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     closed = new Promise(resolve => proc.once('close', resolve));
-    const port = await waitForDevTools(proc, profile);
-    return { port, close };
+    devTools = await waitForDevTools(proc, profile);
+    return { port: devTools.port, close };
   } catch (error) {
     await close();
     throw error;

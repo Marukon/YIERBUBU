@@ -1,6 +1,7 @@
 import type { Character } from './bearScene';
 import {
-  bell, clamp, clipAboveKeyboard, drawChubbyBearArm, easeInOutCubic, easeOutCubic, mix, plateau, smoothStep,
+  bell, clamp, clipAboveKeyboard, drawChubbyBearArm, easeInOutCubic, easeOutCubic,
+  mix, plateau, snackExitLift, snackExitReach, smoothStep,
 } from './drawUtils';
 
 export const drumstickEnterMs = 1_350;
@@ -196,8 +197,8 @@ export function drumstickExitPoseAt(exitElapsedMs: number, from: DrumstickPose):
   }
 
   const fadeFast = 1 - smoothStep(p / 0.26);
-  const drumLift = from.drumLift * (1 - easeInOutCubic((p - 0.08) / 0.70));
-  const armReach = from.armReach * (1 - easeInOutCubic((p - 0.14) / 0.86));
+  const drumLift = from.drumLift * snackExitLift(p);
+  const armReach = from.armReach * snackExitReach(p);
 
   return {
     armReach,
@@ -273,10 +274,16 @@ function drawDrumstickProp(
   ctx.restore();
 }
 
-function drawDrumstickMouth(
+export interface ChewMouthPose {
+  mouthLatch: number;
+  biteOpen: number;
+  chewStep: number;
+}
+
+export function drawDrumstickMouth(
   ctx: CanvasRenderingContext2D,
   character: Character,
-  pose: DrumstickPose,
+  pose: ChewMouthPose,
 ): void {
   if (pose.mouthLatch < 0.45) return;
 
@@ -370,7 +377,12 @@ function drawDrumstickMouth(
   ctx.restore();
 }
 
-function drawDrumstickCrumbs(ctx: CanvasRenderingContext2D, pose: DrumstickPose): void {
+export interface ChewCrumbsPose {
+  crumbAlpha: number;
+  chewStep: number;
+}
+
+export function drawDrumstickCrumbs(ctx: CanvasRenderingContext2D, pose: ChewCrumbsPose): void {
   if (pose.crumbAlpha <= 0.01) return;
   const dots = crumbFrames[pose.chewStep % crumbFrames.length];
   ctx.save();

@@ -1,5 +1,7 @@
 // Loaded by check-rendering.sh alongside the reference and current bundles.
 window.addEventListener('load', () => {
+  let roundedFrames = 0;
+  let roundedKeyboardFrames = 0;
   let frames = 0;
   let standalone = 0;
   let nextTimer = 0;
@@ -29,7 +31,7 @@ window.addEventListener('load', () => {
     });
 
     if (pair[0].keys.length !== pair[1].keys.length) throw new Error('Keyboard layout changed');
-    function check(label, draw, top = 0) {
+    function check(label, draw, { keyboard = false, top = 0 } = {}) {
       const [expected, actual] = pair.map(({ lib, ctx, keys }) => {
         ctx.clearRect(0, 0, 600, 500);
         draw(lib, ctx, keys);
@@ -37,13 +39,45 @@ window.addEventListener('load', () => {
       });
       for (let i = 0; i < actual.length; i++) {
         if (actual[i] === expected[i]) continue;
+        // Scan the rest of the frame only after the first mismatch.
+        let changed = 0, alphaChanged = 0, overOneRGB = 0;
+        let minX = width, minY = height, maxX = -1, maxY = -1;
+        const maxDeltaRGBA = [0, 0, 0, 0];
+        const a = new Uint8Array(expected.buffer);
+        const b = new Uint8Array(actual.buffer);
+        for (let j = i; j < actual.length; j++) {
+          if (actual[j] === expected[j]) continue;
+          changed++;
+          const x = j % width;
+          const y = top + Math.floor(j / width);
+          minX = Math.min(minX, x);
+          minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x);
+          maxY = Math.max(maxY, y);
+          let rgb = 0;
+          for (let c = 0; c < 4; c++) {
+            const delta = Math.abs(a[4 * j + c] - b[4 * j + c]);
+            maxDeltaRGBA[c] = Math.max(maxDeltaRGBA[c], delta);
+            if (c < 3) rgb = Math.max(rgb, delta);
+            else if (delta) alphaChanged++;
+          }
+          if (rgb > 1) overOneRGB++;
+        }
+        // WKWebView can round a single antialiased pixel by 1 RGB level when
+        // compositing cached layers (both scene and keyboard-only draws).
+        if (changed === 1 && alphaChanged === 0 && overOneRGB === 0) {
+          roundedFrames++;
+          if (keyboard) roundedKeyboardFrames++;
+          break;
+        }
         throw new Error(JSON.stringify({
+          changed, alphaChanged, overOneRGB, maxDeltaRGBA, boundsInclusive: [minX, minY, maxX, maxY],
           width, character, layout, reverse, label, x: i % width, y: top + Math.floor(i / width),
           expected: expected[i].toString(16), actual: actual[i].toString(16),
         }));
       }
       frames++;
-      if (top) standalone++;
+      if (keyboard) standalone++;
     }
 
     function presses(keys, i) {
@@ -61,7 +95,7 @@ window.addEventListener('load', () => {
       check(pair[0].keys[i]?.code ?? 'release', (lib, ctx, keys) => {
         const depths = presses(keys, i);
         lib.paintKeys(ctx, depths, character, reverse, layout);
-      }, Math.floor(height * .6));
+      }, { keyboard: true, top: Math.floor(height * .6) });
     }
     release();
     // Also exercise the opaque patches on the live, cleared scene. These
@@ -145,10 +179,10 @@ window.addEventListener('load', () => {
       }
       current.releaseInteractionLayers(true);
       if (current.scratchPixels() || !current.basePixels()) throw new Error('Incorrect transient cache state');
-      check('resume after brief occlusion', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout));
+      check('resume after brief occlusion', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout), { keyboard: true });
       current.releaseInteractionLayers();
       if (current.scratchPixels() || current.basePixels()) throw new Error('Keyboard cache survived hide');
-      check('resume after hide', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout));
+      check('resume after hide', (lib, ctx) => lib.paintKeys(ctx, new Map(), character, reverse, layout), { keyboard: true });
 
       const to = character === '一二' ? '布布' : '一二';
       const swap = (lib, ctx, t) => lib.drawCharacterSwitch(ctx, t, character, to, 'left', desk(lib));
@@ -178,7 +212,7 @@ window.addEventListener('load', () => {
         if (depth) depths.set(lib.keyForCode('KeyA', layout), depth);
         if (i >= 4 && i <= 6) depths.set(lib.keyForCode('KeyS', layout), .88);
         lib.paintKeys(ctx, depths, character, reverse, layout);
-      }, Math.floor(height * .6));
+      }, { keyboard: true, top: Math.floor(height * .6) });
     }
     release();
 
@@ -232,7 +266,96 @@ window.addEventListener('load', () => {
       });
     }
     release();
+    // The preview path paints vectors over an existing scene. Compare it to
+    // the live path on the same artwork, including subpixel camera transforms.
+    current.releaseInteractionLayers();
+    const guest = character === '一二' ? '布布' : '一二';
+    const desk = { mouse: current.mouseHomeFor(layout), keyboardLayout: layout, devicesFacePet: reverse, pressDepths: new Map() };
+    const live = { leftPaw: null, rightPaw: null, headRub: { x: 0, y: 0, amount: 0 }, blend: 0, active: false };
+    function work(t, review = null, attention = null) {
+      check('pair ' + [t, review, attention, live.active], (lib, ctx) => {
+        ctx.save();
+        ctx.setTransform(width / 600, 0, 0, height / 550, 0, height * 50 / 550);
+        current.drawPairWorkFrame(ctx, t, character, guest, desk, review, null,
+          { ...live, cleanFrame: lib === current }, attention);
+        ctx.restore();
+      });
+    }
+    work(549);
+    if (current.basePixels() || current.guestCanvas()) throw new Error('Cached a moving camera');
+    for (const t of [550, 750, 887, 920, 1000, 1080, 1160, 1240]) work(t);
+    const strip = current.guestCanvas();
+    if (!strip || strip.width * strip.height > 2 * 1024 * 1024) throw new Error('Missing or oversized guest strip');
+    work(1280, 180);
+    work(1350, null, 360);
+    live.active = true;
+    live.blend = 1;
+    for (const code of ['KeyF', 'Escape']) {
+      const key = current.keyForCode(code, layout);
+      for (const depth of [0.4, 1]) {
+        desk.pressDepths.set(key, depth);
+        live.leftPaw = { aim: current.keyPoint(key, depth, reverse, layout), swing: 1, pressDepth: depth };
+        work(1450);
+      }
+      desk.pressDepths.clear();
+    }
+    if (strip !== current.guestCanvas()) throw new Error('Reallocated the guest while typing');
+    if (width === 672 && (!current.basePixels() || current.basePixels() > width * height / 4)) {
+      throw new Error('Missing or oversized settled keyboard');
+    }
+    current.releaseInteractionLayers();
+    current.releaseGuestStrip();
+    if (strip.width || current.guestCanvas() || current.scratchPixels() || current.basePixels()) {
+      throw new Error('Team backing stores survived release');
+    }
     for (const { ctx } of pair) ctx.canvas.width = 0;
+  }
+
+  // Count text submissions rather than timing a busy CI runner. Replaying a
+  // zoom slightly out of phase should reuse glyph scales instead of continually
+  // giving WebKit new font transforms.
+  function checkTeamText() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 672;
+    canvas.height = 616;
+    const ctx = canvas.getContext('2d');
+    const desk = { mouse: current.mouseHomeFor('87'), keyboardLayout: '87', devicesFacePet: true, pressDepths: new Map() };
+    const input = { leftPaw: null, rightPaw: null, headRub: { x: 0, y: 0, amount: 0 }, blend: 0, active: false, cleanFrame: true };
+    const scales = new Set();
+    let labels = 0;
+    const fill = ctx.fillText;
+    ctx.fillText = function (...args) {
+      labels++;
+      if (args[0] === 'F') scales.add(this.getTransform().a.toFixed(5));
+      fill.apply(this, args);
+    };
+    function frame(phase, ms) {
+      ctx.setTransform(1.12, 0, 0, 1.12, 0, 56);
+      ctx.clearRect(0, -50, 600, 550);
+      current.drawTeamScene(ctx, {
+        guest: '布布', phase, elapsedMs: current.showEndMs + ms, phaseElapsedMs: ms,
+        workAfterShowMs: ms, highFiveAtWorkMs: 2048, attentionElapsedMs: null,
+      }, '一二', desk, null, input);
+    }
+    for (const offset of [0.3, 4.1, 9.7, 12.6]) {
+      for (let ms = offset; ms < 550; ms += 1000 / 60) frame('entering', ms);
+      for (let ms = 1850 + offset; ms < 2700; ms += 1000 / 60) frame('exiting', ms);
+    }
+    if (scales.size < 50 || scales.size > 101) throw new Error('Unexpected team glyph scale count: ' + scales.size);
+    frame('working', 2048);
+    labels = 0;
+    for (let i = 0; i < 120; i++) frame('working', 2048 + i * 1000 / 60);
+    if (labels >= 1200) throw new Error('Redrew key labels during team typing: ' + labels);
+    for (const phase of ['highFive', 'exiting']) {
+      frame('working', 2048);
+      const strip = current.guestCanvas();
+      if (!strip || !current.basePixels()) throw new Error('Missing work layers before ' + phase);
+      frame(phase, 0);
+      if (strip.width || current.guestCanvas() || current.scratchPixels() || current.basePixels()) {
+        throw new Error('Work layers survived ' + phase);
+      }
+    }
+    canvas.width = 0;
   }
 
   // Older WKWebView versions lack roundRect on both the scene and keyboard cache.
@@ -267,13 +390,18 @@ window.addEventListener('load', () => {
 
   // Confirm all expected physical keys exist in every layout.
   function checkTypingTargets(layout) {
+    const compact = layout === '63';
     const codes = [
-      'Escape', ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
+      'Escape',
+      ...(compact ? [] : Array.from({ length: 12 }, (_, i) => 'F' + (i + 1))),
       ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => 'Key' + letter),
       ...Array.from('0123456789', digit => 'Digit' + digit),
       'Backquote', 'Minus', 'Equal', 'Backspace', 'Tab', 'BracketLeft', 'BracketRight', 'Backslash',
       'CapsLock', 'Semicolon', 'Quote', 'Enter', 'ShiftLeft', 'Comma', 'Period', 'Slash', 'ShiftRight',
-      'ControlLeft', 'AltLeft', 'Space', 'Delete', 'Home', 'PageUp', 'PageDown',
+      'ControlLeft', 'AltLeft', 'Space',
+      ...(compact
+        ? ['AltRight', 'Fn', 'ControlRight', 'MetaRight', 'NumpadEnter']
+        : ['Delete', 'Home', 'PageUp', 'PageDown']),
       'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
     ];
     for (const code of codes) {
@@ -318,9 +446,10 @@ window.addEventListener('load', () => {
   }
 
   try {
+    checkTeamText();
     checkLegacyCanvas();
     checkFishingEars();
-    const layouts = ['87', '98', '104', '108'];
+    const layouts = ['63', '87', '98', '104', '108'];
     for (const layout of layouts) checkTypingTargets(layout);
     // Fractional device scales that exercise subpixel key edges.
     compare(337, '一二', '87', false);
@@ -332,7 +461,8 @@ window.addEventListener('load', () => {
         }
       }
     }
-    document.body.textContent = 'PASS ' + frames + ' frames (' + standalone + ' keyboard, ' + (frames - standalone) + ' scene), zero changed pixels';
+    document.body.textContent = 'PASS ' + frames + ' frames (' + standalone + ' keyboard, ' + (frames - standalone) + ' scene), ' +
+      roundedFrames + ' frames with one tolerated RGB pixel (' + roundedKeyboardFrames + ' keyboard)';
   } catch (error) {
     document.body.textContent = 'FAIL after ' + frames + ' frames: ' + error + '\n' + error.stack;
   }

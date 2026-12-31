@@ -30,6 +30,7 @@ const maxMouseClickEffects = 8;
 export const mouseHome: Readonly<MousePosition> = { x: 86, y: 395 };
 
 const mouseHomeXByLayout: Record<KeyboardLayout, number> = {
+  '63': mouseHome.x,
   '87': 64,
   '98': 60,
   '104': 51,

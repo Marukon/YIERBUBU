@@ -1,10 +1,14 @@
 import './petMenu.css';
+import { bindPageLanguage, language, t, type Language } from './i18n';
 import type { Character } from './bearScene';
 import type { MenuActionSummary } from './characters/types';
 import { tauri, type CharacterSelection, type CharacterSelectionSnapshot, type PetPreferences } from './desktopApi';
 
 interface PetMenuState {
+  language?: Language;
   paused: boolean;
+  teamActive?: boolean;
+  partnerPresent?: boolean;
   character: Character;
   selection?: CharacterSelection;
   selectionVersion?: number;
@@ -28,7 +32,10 @@ const interactTrigger = document.querySelector<HTMLButtonElement>('#interact-tri
 const interactMenu = document.querySelector<HTMLDivElement>('#submenu-interact')!;
 const customInteractMenu = document.querySelector<HTMLDivElement>('#submenu-custom-interact')!;
 const switchCharacter = document.querySelector<HTMLButtonElement>('#switch-character')!;
+const partnerHelp = document.querySelector<HTMLButtonElement>('#partner-help')!;
 const pause = document.querySelector<HTMLButtonElement>('#pause')!;
+const headStackInteract = document.querySelector<HTMLButtonElement>('#head-stack-interact')!;
+const partnerInteract = document.querySelector<HTMLButtonElement>('#partner-interact')!;
 const exclusiveInteract = document.querySelector<HTMLButtonElement>('#exclusive-interact')!;
 
 const categoryTriggers = [...interactMenu.querySelectorAll<HTMLButtonElement>('[data-category]')];
@@ -66,7 +73,7 @@ let lastMetrics: MenuLayoutMetrics = {
   level2Width: 112,
   level3Width: 126,
   width: 426,
-  height: 234,
+  height: 262,
 };
 
 function clearTimers() {
@@ -280,7 +287,9 @@ function scheduleCategorySwitch(category: CategoryId) {
   }, switchCategoryDelayMs);
 }
 
-function applyCharacter(character: Character) {
+function applyCharacter({ character, teamActive = false, partnerPresent = teamActive, theme, switchLabel }: PetMenuState) {
+  const isBubu = character === '布布';
+  const partner = isBubu ? '一二' : '布布';
   document.documentElement.dataset.character = character;
   document.documentElement.dataset.theme = character === '布布' ? 'cool' : 'warm';
   switchCharacter.textContent = character === '布布' ? '让一二交班' : '让布布交班';
@@ -370,7 +379,7 @@ async function runRefreshPass(): Promise<boolean> {
   const { paused, expandLeft: left, layoutSeq = 0 } = state;
   applyMenuState(state);
   if (left !== undefined) applyExpand(left);
-  pause.textContent = paused ? '恢复键鼠响应' : '暂停键鼠响应';
+  pause.textContent = t(paused ? '恢复键鼠响应' : '暂停键鼠响应');
   pause.dataset.action = paused ? 'resume' : 'pause';
   const metrics = measureMenuLayout();
   return syncWindowSize(metrics, layoutSeq);
@@ -463,6 +472,7 @@ for (const panel of categoryPanels.values()) {
   });
   for (const item of panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) {
     item.addEventListener('click', () => {
+      if (item.disabled) return;
       if (item.dataset.interact) dismiss({ interact: item.dataset.interact });
     });
   }
@@ -574,6 +584,9 @@ document.addEventListener('contextmenu', event => {
 });
 
 const currentWindow = tauri?.window.getCurrentWindow();
+void currentWindow?.listen('pet-selection-target-changed', () => {
+  void refresh().catch(console.error);
+}).catch(console.error);
 void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
   if (!usingCustomInteract) applyCharacter(payload.character);
 }).catch(console.error);
@@ -581,7 +594,9 @@ void currentWindow?.listen<CharacterSelectionSnapshot>('pet-character-selection'
   void refresh().catch(console.error);
 }).catch(console.error);
 void currentWindow?.listen<boolean>('pet-menu-layout', ({ payload }) => {
+  // macOS 复用窗口时可能没有新的 focus 事件，需收起子菜单并重新同步状态与尺寸。
   applyExpand(payload);
+  opened();
 }).catch(console.error);
 
 window.addEventListener('resize', repositionOpenPanels);

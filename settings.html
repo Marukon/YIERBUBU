@@ -26,6 +26,41 @@
               </select>
             </label>
           </section>
+          <section id="general-section" aria-labelledby="general-title">
+            <h2 id="general-title">常规</h2>
+            <label class="switch-row">
+              语言
+              <select id="language">
+                <option value="zh-CN" lang="zh-CN">简体中文</option>
+                <option value="en" lang="en">English</option>
+                <option value="zh-TW" lang="zh-TW">繁體中文</option>
+              </select>
+            </label>
+            <label class="switch-row">
+              托盘图标
+              <select id="tray-icon-style">
+                <option value="color">一二头像</option>
+                <option value="monochrome">跟随系统</option>
+              </select>
+            </label>
+            <label class="switch-row always-on-top-row">始终置顶<input type="checkbox" name="alwaysOnTop"></label>
+            <div id="macos-over-fullscreen" hidden>
+              <label class="switch-row">在全屏应用上方显示（隐藏程序坞图标）<input type="checkbox" name="overFullscreen"></label>
+            </div>
+            <label class="switch-row">开机自启动<input type="checkbox" id="autostart"></label>
+            <div id="autostart-game-mode-row" class="sub-option" hidden>
+              <label class="switch-row">以游戏模式自启动<input type="checkbox" id="autostart-game-mode"></label>
+            </div>
+            <p id="autostart-status" role="status"></p>
+          </section>
+          <section id="game-mode" aria-labelledby="game-mode-label" hidden>
+            <div class="switch-row">
+              <h2 id="game-mode-label">游戏模式</h2>
+              <button type="button" id="game-mode-action" aria-labelledby="game-mode-label game-mode-action">开启</button>
+              <span id="game-mode-active" hidden>已开启</span>
+            </div>
+            <p id="game-mode-status" role="status"></p>
+          </section>
           <section aria-labelledby="appearance-title">
             <h2 id="appearance-title">外观</h2>
             <fieldset class="choice-row">
@@ -51,30 +86,15 @@
               <input type="range" id="pet-opacity" name="opacity" min="10" max="100" step="1" value="100" aria-valuetext="100%">
               <div class="range-limits" aria-hidden="true"><span>10%</span><span>100%</span></div>
             </div>
-          </section>
-          <section aria-labelledby="window-title">
-            <h2 id="window-title">窗口</h2>
-            <label class="switch-row">始终置顶<input type="checkbox" name="alwaysOnTop"></label>
-            <div id="macos-over-fullscreen" hidden>
-              <label class="switch-row">在全屏应用上方显示（隐藏程序坞图标）<input type="checkbox" name="overFullscreen"></label>
-            </div>
-            <label class="switch-row">开机自启动<input type="checkbox" id="autostart"></label>
-            <div id="autostart-game-mode-row" class="sub-option" hidden>
-              <label class="switch-row">以游戏模式自启动<input type="checkbox" id="autostart-game-mode"></label>
-            </div>
-            <p id="autostart-status" role="status"></p>
-          </section>
-          <section id="game-mode" aria-labelledby="game-mode-label" hidden>
-            <div class="switch-row">
-              <h2 id="game-mode-label">游戏模式</h2>
-              <button type="button" id="game-mode-action" aria-labelledby="game-mode-label game-mode-action">开启</button>
-              <span id="game-mode-active" hidden>已开启</span>
-            </div>
-            <p id="game-mode-status" role="status"></p>
+            <div id="appearance-accessories" hidden></div>
           </section>
           <section aria-labelledby="interaction-title">
             <h2 id="interaction-title">交互</h2>
             <label class="switch-row">按键投影<input type="checkbox" name="keyProjection"></label>
+            <div id="power-saving" hidden>
+              <label class="switch-row">省电模式<input type="checkbox" name="powerSaving" aria-describedby="power-saving-hint"></label>
+              <p id="power-saving-hint">降低交互、听歌和待机动画的帧率，保持原有清晰度。</p>
+            </div>
             <label class="switch-row">
               键鼠方向
               <select id="device-direction">
@@ -85,6 +105,7 @@
             <label class="switch-row">
               键盘布局
               <select id="keyboard-layout">
+                <option value="63">63 键</option>
                 <option value="87">87 键</option>
                 <option value="98">98 键</option>
                 <option value="104">104 键</option>
@@ -99,6 +120,41 @@
               <p id="macos-input-status" role="status"></p>
             </div>
             <p id="linux-input-status" role="status" hidden></p>
+            <div id="ai-settings-section" hidden>
+              <button type="button" id="ai-settings-open" aria-haspopup="dialog" aria-controls="ai-settings-dialog">AI 编程联动 <span aria-hidden="true">›</span></button>
+              <p class="ai-settings-error" role="alert"></p>
+              <p class="ai-settings-description">需先按仓库的 docs/ai-hooks.md 配置本地 Hook。仅提醒，不代为授权。</p>
+              <dialog id="ai-settings-dialog" aria-labelledby="ai-settings-title">
+                <div class="ai-dialog-heading">
+                  <h2 id="ai-settings-title">AI 编程联动</h2>
+                  <button type="button" id="ai-settings-close" aria-label="关闭 AI 编程联动">×</button>
+                </div>
+                <p class="ai-settings-error" role="alert"></p>
+                <fieldset id="ai-settings" aria-label="AI 编程联动设置">
+                  <label class="switch-row">Codex<input type="checkbox" data-ai="codex"></label>
+                  <label class="switch-row">Claude Code<input type="checkbox" data-ai="claude"></label>
+                  <label class="switch-row">使用当前角色的动作<input type="checkbox" data-ai="reactions"></label>
+                  <div id="ai-actions" hidden>
+                    <label class="switch-row">只显示动作<input type="checkbox" data-ai="actionsOnly" aria-describedby="ai-actions-note"></label>
+                    <p id="ai-actions-note">只显示动作时隐藏气泡、角标和悬停摘要。忙碌或配饰不兼容时会跳过动作，可能错过提醒。</p>
+                    <label class="switch-row">开始任务<select data-ai-action="start"></select></label>
+                    <label class="switch-row">编辑文件<select data-ai-action="typing"></select></label>
+                    <label class="switch-row">执行命令<select data-ai-action="command"></select></label>
+                    <label class="switch-row">运行测试<select data-ai-action="testing"></select></label>
+                    <label class="switch-row">等待确认<select data-ai-action="attention"></select></label>
+                    <label class="switch-row">本轮结束<select data-ai-action="end"></select></label>
+                    <label class="switch-row">验收通过<select data-ai-action="passed"></select></label>
+                    <label class="switch-row">本轮或验收失败<select data-ai-action="failed"></select></label>
+                    <p>「自动」优先使用角色的专属动作，尚未接入时复用已有动作。验收结果需单独接入，本轮结束默认提醒。</p>
+                  </div>
+                  <label class="switch-row">合并多会话提醒<input type="checkbox" data-ai="team"></label>
+                  <div class="switch-row">
+                    <button type="button">清除所有提醒</button>
+                    <span role="status"></span>
+                  </div>
+                </fieldset>
+              </dialog>
+            </div>
           </section>
           <section aria-labelledby="rest-reminder-title">
             <h2 id="rest-reminder-title">休息提醒</h2>

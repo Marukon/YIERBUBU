@@ -5,14 +5,13 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Optional tag label for artifact naming (e.g. v0.1.0)'
-        type: string
-        default: ''
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-windows:
@@ -38,6 +37,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify version consistency
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF.StartsWith("refs/tags/v")) {
+            node scripts/check-versions.mjs --tag "$env:GITHUB_REF_NAME"
+          } else {
+            node scripts/check-versions.mjs
+          }
+
       - name: Build Windows NSIS installer
         shell: pwsh
         env:
@@ -45,9 +53,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            npm run tauri:build -- --config src-tauri/tauri.updater.conf.json
+            npm run tauri:build -- --config src-tauri/tauri.updater.conf.json -- --locked
           } else {
-            npm run tauri:build
+            npm run tauri:build -- -- --locked
           }
 
       - name: Collect installer and checksum
@@ -100,6 +108,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify version consistency
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            node scripts/check-versions.mjs --tag "$GITHUB_REF_NAME"
+          else
+            node scripts/check-versions.mjs
+          fi
+
       # Only ship a universal (arm64 + x86_64) build for macOS.
       - name: Build universal app bundle
         shell: bash
@@ -108,9 +125,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-            npm run tauri:build -- --target universal-apple-darwin --bundles app --config src-tauri/tauri.updater.conf.json
+            npm run tauri:build -- --target universal-apple-darwin --bundles app --config src-tauri/tauri.updater.conf.json -- --locked
           else
-            npm run tauri:build -- --target universal-apple-darwin --bundles app
+            npm run tauri:build -- --target universal-apple-darwin --bundles app -- --locked
           fi
 
       - name: Verify universal binary
@@ -168,24 +185,165 @@ jobs:
           name: yierbubu-macos-universal-dmg
           path: release-assets/*
 
+  build-linux:
+    name: Build Ubuntu 22.04+ Debian package
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Ubuntu build and X11 test dependencies
+        run: |
+          sudo add-apt-repository -y universe
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            libx11-dev libxi-dev xdotool xvfb xauth
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-release-ubuntu-22.04
+          workspaces: './src-tauri -> target'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify version consistency
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            node scripts/check-versions.mjs --tag "$GITHUB_REF_NAME"
+          else
+            node scripts/check-versions.mjs
+          fi
+
+      - name: Build Ubuntu Debian package
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            npm run tauri:build -- --bundles deb --config src-tauri/tauri.updater.conf.json -- --locked
+          else
+            npm run tauri:build -- --bundles deb -- --locked
+          fi
+
+      - name: Collect Debian package and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(src-tauri/target/release/bundle/deb/*.deb)
+          if (( ${#packages[@]} == 0 )); then
+            echo '::error::Debian package was not generated' >&2
+            exit 1
+          fi
+          mkdir -p release-assets
+          for package in "${packages[@]}"; do
+            dpkg-deb --info "$package"
+            cp "$package" release-assets/
+            if [[ -f "${package}.sig" ]]; then
+              cp "${package}.sig" release-assets/
+            fi
+          done
+          (
+            cd release-assets
+            sha256sum ./*.deb > SHA256SUMS-linux.txt
+          )
+          ls -l release-assets
+
+      - name: Upload Ubuntu Debian artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yierbubu-ubuntu-22.04-amd64-deb
+          path: release-assets/*
+
+  verify-linux:
+    name: Verify Debian package on ${{ matrix.os }}
+    needs: build-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: yierbubu-ubuntu-22.04-amd64-deb
+          path: release-assets
+
+      - name: Verify checksum and install Debian package
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum --check SHA256SUMS-linux.txt
+          sudo add-apt-repository -y universe
+          sudo apt-get update
+          sudo apt-get install -y ./*.deb
+
+      - name: Check executable and shared libraries
+        shell: bash
+        run: |
+          binary="$(command -v yierbubu)"
+          test -x "$binary"
+          ldd "$binary" | tee linked-libraries.txt
+          if grep -q 'not found' linked-libraries.txt; then
+            echo 'Installed executable has unresolved shared libraries' >&2
+            exit 1
+          fi
+
   publish:
+    permissions:
+      contents: write
     name: Publish GitHub Release
     needs:
       - build-windows
       - build-macos
+      - build-linux
+      - verify-linux
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Download all installer artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
 
-      - name: Flatten and list release assets
+      - name: Flatten release assets and generate updater manifests
+        env:
+          SIGNING_ENABLED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p final-assets
           find release-assets -type f -exec cp {} final-assets/ \;
+          if [[ "$SIGNING_ENABLED" == true ]]; then
+            node scripts/generate-updater-manifests.mjs \
+              --dir final-assets \
+              --out final-assets \
+              --tag "${GITHUB_REF_NAME}" \
+              --github-repo "${GITHUB_REPOSITORY}"
+          else
+            echo "::notice::Unsigned release; skipping latest.json generation"
+          fi
           find final-assets -type f -print
 
       - name: Publish GitHub Release

@@ -1,3 +1,6 @@
+import { EARPODS_MODEL_ID, type WornHeadphones } from './accessories';
+import { drawWornEarPods } from './earPods';
+import { drawHeadphoneCups, drawHeadphoneBand } from './overEarHeadphones';
 import {
   bearToScene, colors, drawBearScene, drawSceneChair, drawWorkstation,
   ink, outlineWidth, smile, type Character, type HeadHitArea, type Workstation,
@@ -566,6 +569,7 @@ export function drawCheekPinchFrame(
   workstation: Workstation,
   character: Character,
   pinch: CheekPinchMotion,
+  headphones: WornHeadphones = null,
 ): HeadHitArea {
   const { x, y, amount, returning } = pinch;
   const hitArea: HeadHitArea = {
@@ -575,7 +579,10 @@ export function drawCheekPinchFrame(
   };
 
   if (amount <= 0.001) {
-    return drawBearScene(ctx, null, null, workstation, character, 'left', zeroRub, null);
+    return drawBearScene(
+      ctx, null, null, workstation, character, 'left', zeroRub, null,
+      undefined, 1, null, false, undefined, undefined, false, headphones,
+    );
   }
 
   const p = clamp(amount);
@@ -687,6 +694,25 @@ export function drawCheekPinchFrame(
   const earSkewRot = clamp(-warp.outPull * 0.004 + pullY * 0.0025, -0.18, 0.14);
   const leftEarTilt = -0.32 + earSkewRot;
 
+  const hpL = warp.point(67, 41);
+  const hpR = warp.point(173, 40);
+  const hpMidX = (hpL.x + hpR.x) * 0.5;
+  const hpMidY = (hpL.y + hpR.y) * 0.5;
+  const hpAng = Math.atan2(hpR.y - hpL.y, hpR.x - hpL.x) - Math.atan2(-1, 106);
+  const hpScale = clamp(Math.hypot(hpR.x - hpL.x, hpR.y - hpL.y) / 106, 0.94, 1.07);
+  const drawPinchHp = (fn: () => void) => {
+    ctx.save();
+    ctx.translate(hpMidX, hpMidY);
+    ctx.rotate(hpAng);
+    ctx.scale(hpScale, hpScale);
+    ctx.translate(-120, -40.5);
+    fn();
+    ctx.restore();
+  };
+
+  const resolvedHpColor = headphones === EARPODS_MODEL_ID ? null : headphones;
+  const farCupBehind = smoothStep(easeAmount / 0.25);
+  if (resolvedHpColor) drawPinchHp(() => drawHeadphoneBand(ctx, resolvedHpColor, 0, 0, hitArea.transform, farCupBehind));
   if (isBubu) {
     drawBubuLeftEar(ctx, leftEarPt.x, leftEarPt.y, leftEarTilt, leftEarScale);
   } else {
@@ -792,6 +818,14 @@ export function drawCheekPinchFrame(
 
   drawPinchMouth(ctx, character, warp, easeAmount, headRot, mouthPos);
 
+  if (resolvedHpColor) drawPinchHp(() => drawHeadphoneCups(ctx, resolvedHpColor, 0, true, 0, farCupBehind));
+  if (headphones === EARPODS_MODEL_ID) {
+    ctx.restore();
+    drawWornEarPods(ctx, bodyMatrix, headLocalMatrix, { leftEar: leftEarPt, rightEar: rightEarPt }, 0, lEyeWorld.x);
+    ctx.save();
+    const matrix = bodyMatrix.multiply(headLocalMatrix);
+    ctx.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+  }
   drawPinchingPaw(ctx, character, head.tip, p, warp, returning);
   ctx.restore();
 

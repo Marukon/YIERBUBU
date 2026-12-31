@@ -1,3 +1,6 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import type { SavedAccessoryState } from './accessories';
 import type { Character } from './bearScene';
 import type { CharacterRef, PackSummary } from './characters/types';
 import type { VectorPackData } from './characters/vector/schema';
@@ -7,6 +10,7 @@ interface PetWindow {
   listen<T>(event: string, callback: (event: { payload: T }) => void): Promise<() => void>;
 }
 
+export type TrayIconStyle = 'color' | 'monochrome';
 export type UpdateMode = 'manual' | 'auto';
 
 export interface RestReminderPreferences {
@@ -22,21 +26,37 @@ export const defaultRestReminder: Readonly<RestReminderPreferences> = {
 };
 
 export interface PetPreferences {
+  language?: Language;
+  trayIconStyle?: TrayIconStyle;
   character: Character;
   scale: number;
   opacity: number;
   alwaysOnTop: boolean;
   keyProjection: boolean;
+  powerSaving?: boolean;
+  headphones?: boolean;
+  accessories?: Readonly<Record<string, SavedAccessoryState>>;
   devicesFacePet: boolean;
   keyboardLayout: KeyboardLayout;
   updateMode: UpdateMode;
   restReminder: RestReminderPreferences;
 }
 
+export interface AccessoryPreferenceChange {
+  accessoryId: string;
+  enabled: boolean;
+  model?: string;
+  variant?: string;
+}
+
+// The backend updates a single accessory at a time, including legacy headphones.
+type EditablePreference = Exclude<keyof PetPreferences, 'headphones' | 'accessories'>;
+
 export type PreferenceChange =
   | {
-      [Name in keyof PetPreferences]: { kind: Name; value: PetPreferences[Name] };
-    }[keyof PetPreferences]
+      [Name in EditablePreference]: { kind: Name; value: Required<PetPreferences>[Name] };
+    }[EditablePreference]
+  | { kind: 'accessory'; value: AccessoryPreferenceChange }
   | { kind: 'overFullscreen'; value: boolean };
 
 export interface AutostartState {
@@ -88,6 +108,8 @@ export interface ValidatedPackPayload extends VectorPackData {
 
 export interface PetSettings {
   appVersion: string;
+  sceneTop?: number;
+  musicAvailable?: boolean;
   preferences: PetPreferences;
   characterSelection?: CharacterSelection;
   selectionVersion?: number;
@@ -133,7 +155,11 @@ declare global {
   }
 }
 
-export const tauri = window.__TAURI__;
+// The browser regression harness supplies its own bridge. Production webviews
+// import just the APIs in use and never enable the global Tauri namespace.
+export const tauri: Window['__TAURI__'] = isTauri()
+  ? { core: { invoke }, window: { getCurrentWindow } }
+  : window.__TAURI__;
 
 export function formatVersion(version: string): string {
   const trimmed = version.trim();

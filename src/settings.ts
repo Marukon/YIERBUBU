@@ -17,10 +17,15 @@ import {
   type PetSettings,
   type PreferenceChange,
   type RestReminderPreferences,
+  type TrayIconStyle,
   type UpdateMode,
 } from './desktopApi';
 import { defaultKeyboardLayout, isKeyboardLayout } from './keyboard';
 
+const setLanguage = bindPageLanguage();
+const languageSelect = document.querySelector<HTMLSelectElement>('#language')!;
+let version = '';
+let linuxInputState: LinuxInputStatus | undefined;
 const form = document.querySelector<HTMLFormElement>('#settings')!;
 const fields = document.querySelector<HTMLFieldSetElement>('#settings-fields')!;
 const status = document.querySelector<HTMLParagraphElement>('#settings-status')!;
@@ -28,6 +33,8 @@ const appVersionLabel = document.querySelector<HTMLSpanElement>('#app-version')!
 const updateCheckAction = document.querySelector<HTMLButtonElement>('#update-check-action')!;
 const updateCheckLatest = document.querySelector<HTMLSpanElement>('#update-check-latest')!;
 const updateMessage = document.querySelector<HTMLParagraphElement>('#update-message')!;
+const trayIconSelect = document.querySelector<HTMLSelectElement>('#tray-icon-style')!;
+let savedTrayIconStyle: TrayIconStyle = 'color';
 const updateModeSelect = document.querySelector<HTMLSelectElement>('#update-mode')!;
 const ranges = (['scale', 'opacity'] as const).map((kind) => ({
   kind,
@@ -36,6 +43,8 @@ const ranges = (['scale', 'opacity'] as const).map((kind) => ({
 }));
 const deviceDirection = document.querySelector<HTMLSelectElement>('#device-direction')!;
 const keyboardLayout = document.querySelector<HTMLSelectElement>('#keyboard-layout')!;
+const powerSaving = document.querySelector<HTMLDivElement>('#power-saving')!;
+const powerSavingInput = powerSaving.querySelector<HTMLInputElement>('input')!;
 const autostartInput = document.querySelector<HTMLInputElement>('#autostart')!;
 const autostartGameModeRow = document.querySelector<HTMLDivElement>('#autostart-game-mode-row')!;
 const autostartGameModeInput = document.querySelector<HTMLInputElement>('#autostart-game-mode')!;
@@ -70,7 +79,7 @@ const macosInputLabels: Record<MacosInputStatus, { action?: string; detail: stri
   paused: { action: '恢复', detail: '全局键鼠同步已暂停。' },
   needsPermission: {
     action: '请求授权',
-    detail: '请在系统设置的「隐私与安全性 → 输入监控」中允许 YIERBUBU。若系统提示，请重新打开应用。',
+    detail: '请在系统设置的「隐私与安全性 → 输入监控」中允许 YIERBUBU（应用更新后若失效，请移除或重新勾选后再打开应用）。',
   },
   unavailable: { action: '重试', detail: '暂时无法开启键鼠同步，请重试或重新打开应用。' },
   unsupported: { detail: '全局键鼠同步需要 macOS 10.15 或更高版本。' },
@@ -295,7 +304,7 @@ function isUpdateMode(value: string): value is UpdateMode {
 }
 
 function showUpdateMessage(text: string, tone: 'info' | 'error'): void {
-  updateMessage.textContent = text;
+  updateMessage.textContent = t(text);
   updateMessage.dataset.tone = tone;
   updateMessage.hidden = false;
 }
@@ -310,7 +319,7 @@ function resetUpdateCheckButton(): void {
   updateCheckLatest.hidden = true;
   updateCheckAction.hidden = false;
   updateCheckAction.disabled = false;
-  updateCheckAction.textContent = '检查更新';
+  updateCheckAction.textContent = t('检查更新');
 }
 
 async function runUpdateCheck(): Promise<void> {
@@ -320,7 +329,7 @@ async function runUpdateCheck(): Promise<void> {
   updateCheckLatest.hidden = true;
   updateCheckAction.hidden = false;
   updateCheckAction.disabled = true;
-  updateCheckAction.textContent = '检查中…';
+  updateCheckAction.textContent = t('检查中…');
   try {
     const result = await tauri.core.invoke<ManualCheckResult>('check_for_updates');
     if (result.status === 'upToDate') {
@@ -329,10 +338,10 @@ async function runUpdateCheck(): Promise<void> {
       clearUpdateMessage();
     } else if (result.status === 'available') {
       resetUpdateCheckButton();
-      showUpdateMessage(`发现新版本 ${formatVersion(result.version)}`, 'info');
+      showUpdateMessage(`${t('发现新版本')} ${formatVersion(result.version)}`, 'info');
     } else {
       resetUpdateCheckButton();
-      showUpdateMessage(result.message || '检查更新失败，请检查网络后重试', 'error');
+      showUpdateMessage(errorMessage(result.message, '检查更新失败，请检查网络后重试'), 'error');
     }
   } catch (error) {
     console.error('failed to check for updates', error);
@@ -358,7 +367,7 @@ function displayAutostart(enabled: boolean, gameModeState: boolean | undefined):
 }
 
 function showAutostartStatus(message: string, tone?: 'error'): void {
-  autostartStatus.textContent = message;
+  autostartStatus.textContent = t(message);
   if (tone) {
     autostartStatus.dataset.tone = tone;
   } else {
@@ -369,8 +378,8 @@ function showAutostartStatus(message: string, tone?: 'error'): void {
 function updateRestReminderOptions(): void {
   restReminderOptions.disabled = !restReminderEnabled.checked;
   restReminderRule.textContent = restReminderCondition.value === 'interval'
-    ? '按设定间隔提醒，摸鱼时继续计时。'
-    : '转椅摸鱼或偷偷玩手机时，重新计时。';
+    ? t('按设定间隔提醒，摸鱼时继续计时。')
+    : t('转椅摸鱼或偷偷玩手机时，重新计时。');
 }
 
 function displayRestReminder(preferences: RestReminderPreferences): void {
@@ -388,10 +397,19 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
   deviceDirection.value = String(preferences.devicesFacePet);
   keyboardLayout.value = isKeyboardLayout(preferences.keyboardLayout)
     ? preferences.keyboardLayout : defaultKeyboardLayout;
+  savedTrayIconStyle = preferences.trayIconStyle === 'monochrome' ? 'monochrome' : 'color';
+  trayIconSelect.value = savedTrayIconStyle;
   updateModeSelect.value = isUpdateMode(preferences.updateMode) ? preferences.updateMode : 'manual';
   macosOverFullscreen.hidden = overFullscreen === undefined;
+  powerSaving.hidden = preferences.powerSaving === undefined;
   for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')) {
-    if (input === autostartInput || input === autostartGameModeInput || input === restReminderEnabled) {
+    if (
+      input === autostartInput
+      || input === autostartGameModeInput
+      || input === restReminderEnabled
+      || input.closest('#ai-settings')
+      || input.closest('#appearance-accessories')
+    ) {
       continue;
     }
     if (input.name === 'overFullscreen') {
@@ -401,13 +419,15 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
     const value = preferences[input.name as keyof PetPreferences];
     input.checked = input.type === 'radio' ? input.value === String(value) : value === true;
   }
+  savedLegacyHeadphones = preferences.headphones === true;
+  savedAccessories = { ...(preferences.accessories ?? {}) };
   savedRestReminder = preferences.restReminder ?? defaultRestReminder;
   displayRestReminder(savedRestReminder);
 }
 
 function showError(message: string, error?: unknown): void {
   if (error) console.error(message, error);
-  status.textContent = message;
+  status.textContent = t(message);
   status.hidden = false;
 }
 
@@ -432,14 +452,15 @@ async function loadSettings(): Promise<void> {
       overFullscreen,
       linuxInput,
     } = await tauri.core.invoke<PetSettings>('get_pet_settings');
-    appVersionLabel.textContent = `当前版本 ${formatVersion(appVersion)}`;
+    version = formatVersion(appVersion);
+    linuxInputState = linuxInput;
+    macosInputState = macosInput;
     currentGameMode = gameModeEnabled === true;
     activeSelection = characterSelection ?? legacyCharacterToRef(preferences.character);
     activeSelectionVersion = selectionVersion ?? 0;
     displayPreferences(preferences, overFullscreen);
     syncBuiltinRadios();
     displayAutostart(autostart, autostartGameModeEnabled);
-    displayMacosInput(macosInput);
     gameMode.hidden = gameModeEnabled === undefined;
     gameModeAction.hidden = gameModeEnabled === true;
     gameModeActive.hidden = gameModeEnabled !== true;
@@ -450,6 +471,7 @@ async function loadSettings(): Promise<void> {
     }
     await refreshInstalledPacks();
     fields.disabled = false;
+    void loadAiSettings();
   } catch (error) {
     showError('读取设置失败。', error);
   }
@@ -465,12 +487,12 @@ gameModeDialog.addEventListener('submit', async (event) => {
   event.preventDefault();
   fields.disabled = true;
   gameModeDialog.close();
-  gameModeStatus.textContent = '正在请求 Windows 管理员权限…';
+  gameModeStatus.textContent = t('正在请求 Windows 管理员权限…');
   try {
     await saving;
     await tauri.core.invoke('restart_in_game_mode');
   } catch (error) {
-    gameModeStatus.textContent = typeof error === 'string' ? error : '无法重启 YIERBUBU，请重试。';
+    gameModeStatus.textContent = errorMessage(typeof error === 'string' ? error : '', '无法重启 YIERBUBU，请重试。');
     fields.disabled = false;
     gameModeAction.focus();
   }
@@ -482,8 +504,8 @@ function displayMacosInput(state: MacosInputStatus | undefined): void {
   if (state === undefined) return;
   const { action, detail } = macosInputLabels[state];
   macosInputAction.hidden = action === undefined;
-  macosInputAction.textContent = action ?? '';
-  macosInputStatus.textContent = detail;
+  macosInputAction.textContent = t(action ?? '');
+  macosInputStatus.textContent = t(detail);
 }
 
 async function updateMacosInput(enabled?: boolean): Promise<void> {
@@ -524,6 +546,9 @@ macosInputAction.addEventListener('click', () => {
 });
 
 function preferenceFor(input: EventTarget | null): PreferenceChange | undefined {
+  if (input === trayIconSelect) {
+    return { kind: 'trayIconStyle', value: trayIconSelect.value === 'monochrome' ? 'monochrome' : 'color' };
+  }
   if (input === updateModeSelect && isUpdateMode(updateModeSelect.value)) {
     return { kind: 'updateMode', value: updateModeSelect.value };
   }
@@ -536,9 +561,8 @@ function preferenceFor(input: EventTarget | null): PreferenceChange | undefined 
     case 'character':
       return { kind: 'character', value: input.value === '布布' ? '布布' : '一二' };
     case 'alwaysOnTop':
-      return { kind: 'alwaysOnTop', value: input.checked };
     case 'keyProjection':
-      return { kind: 'keyProjection', value: input.checked };
+    case 'powerSaving':
     case 'overFullscreen':
       return { kind: input.name, value: input.checked };
   }
@@ -568,7 +592,7 @@ async function updateAutostart(enabled: boolean, gameModeRequested: boolean): Pr
   } catch (error) {
     displayAutostart(autostartEnabled, autostartGameMode);
     showAutostartStatus(
-      typeof error === 'string' ? error : '更新开机自启动失败，请重试。',
+      errorMessage(typeof error === 'string' ? error : '', '更新开机自启动失败，请重试。'),
       'error',
     );
   } finally {
@@ -627,8 +651,27 @@ switchBuiltinAction.addEventListener('click', () => {
   void activateCharacterSelection(legacyCharacterToRef('一二'));
 });
 
+// A selected radio can be clicked again while a handoff is in progress.
+form.addEventListener('click', event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.name !== 'character') return;
+  void activateCharacterSelection(legacyCharacterToRef(input.value === '布布' ? '布布' : '一二'));
+});
 form.addEventListener('submit', (event) => event.preventDefault());
 form.addEventListener('change', (event) => {
+  if (event.target === languageSelect) {
+    const value = languageOf(languageSelect.value);
+    languageSelect.disabled = true;
+    saving = saving.then(async () => {
+      try {
+        if (await savePreference({ kind: 'language', value })) displayLanguage(value);
+        else languageSelect.value = language;
+      } finally {
+        languageSelect.disabled = false;
+      }
+    });
+    return;
+  }
   if (event.target === restReminderEnabled || event.target === restReminderMinutes || event.target === restReminderCondition) {
     if (event.target === restReminderMinutes && !restReminderMinutes.reportValidity()) {
       restReminderMinutes.value = String(savedRestReminder.minutes);
@@ -655,6 +698,13 @@ form.addEventListener('change', (event) => {
   }
   saving = saving.then(async () => {
     const ok = await savePreference(change);
+    if (change.kind === 'trayIconStyle') {
+      if (ok) savedTrayIconStyle = change.value;
+      else if (trayIconSelect.value === change.value) trayIconSelect.value = savedTrayIconStyle;
+    }
+    if (!ok && change.kind === 'powerSaving' && powerSavingInput.checked === change.value) {
+      powerSavingInput.checked = !change.value;
+    }
     if (ok && change.kind === 'updateMode' && change.value === 'auto') {
       void runUpdateCheck();
     }
@@ -665,6 +715,28 @@ void tauri?.window.getCurrentWindow().listen<CharacterSelectionSnapshot>('pet-ch
   if (payload.version < activeSelectionVersion) return;
   activeSelectionVersion = payload.version;
   activeSelection = payload.selection;
+  showPackStatus('');
+  renderCharacterPacks();
+}).catch(console.error);
+
+void tauri?.window.getCurrentWindow().listen<PetPreferences>('pet-preferences', ({ payload }) => {
+  savedLegacyHeadphones = payload.headphones === true;
+  savedAccessories = { ...(payload.accessories ?? {}) };
+  renderAppearanceAccessories();
+}).catch(console.error);
+
+void tauri?.window.getCurrentWindow().listen<CharacterRef | null>('pet-selection-target-changed', ({ payload }) => {
+  targetEventSeq += 1;
+  targetSelection = payload && !sameCharacterRef(payload, activeSelection) ? payload : null;
+  renderCharacterPacks();
+}).catch(console.error);
+
+void tauri?.window.getCurrentWindow().listen<CharacterSelectionSnapshot>('pet-character-selection', ({ payload }) => {
+  if (payload.version < activeSelectionVersion) return;
+  targetEventSeq += 1;
+  activeSelectionVersion = payload.version;
+  activeSelection = payload.selection;
+  targetSelection = null;
   showPackStatus('');
   renderCharacterPacks();
 }).catch(console.error);

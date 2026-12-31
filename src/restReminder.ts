@@ -1,3 +1,4 @@
+import { language, t } from './i18n';
 import { scene } from './bearScene';
 import { smoothStep } from './drawUtils';
 
@@ -132,10 +133,20 @@ export function drawRestReminderTitle(
   ctx.lineJoin = 'round';
   ctx.strokeStyle = '#fff';
   ctx.lineWidth = 10.6;
-  ctx.stroke(titleFrames[frame]);
-  ctx.strokeStyle = ink;
-  ctx.lineWidth = 4.2;
-  ctx.stroke(titleFrames[frame]);
+  if (language === 'zh-CN') {
+    ctx.stroke(titleFrames[frame]);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 4.2;
+    ctx.stroke(titleFrames[frame]);
+  } else {
+    const title = t('休息时间到');
+    ctx.font = '800 44px system-ui, "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeText(title, 136, 27 + frame, 272);
+    ctx.fillStyle = ink;
+    ctx.fillText(title, 136, 27 + frame, 272);
+  }
   ctx.restore();
 }
 

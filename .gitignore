@@ -3,3 +3,23 @@
 /dist/
 /src-tauri/target/
 /src-tauri/gen/
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+
+# Local build scratch, release staging, and untracked local sandboxes
+/.codex-build-tmp/
+/release-*/
+/study/
+/KuroCat/
+*.tmp
+*.ybpack
+
+# Local unshipped demo/promo raw exports
+/docs/demos/listening-preview/
+/docs/demos/v0.2.0-vertical-clips/
+/docs/demos/v0.2.0-vertical-gifs/
+/docs/demos/*.mp4
+/docs/demos/*.zip
+/docs/promo/

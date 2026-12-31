@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "YIERBUBU",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "local.yierbubu.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -10,7 +10,7 @@
     "frontendDist": "../dist/frontend"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [{
       "label": "main",
       "create": false,
@@ -32,7 +32,7 @@
       "focus": false,
       "acceptFirstMouse": true,
       "width": 426,
-      "height": 234,
+      "height": 262,
       "transparent": true,
       "decorations": false,
       "resizable": false,
@@ -67,9 +67,14 @@
       "minimizable": false
     }],
     "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       "capabilities": [{
-        "identifier": "desktop-pet",
-        "windows": ["main", "pet-menu", "settings", "update"],
+        "identifier": "desktop-pet-main",
+        "windows": ["main"],
+        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      }, {
+        "identifier": "desktop-pet-dialogs",
+        "windows": ["pet-menu", "settings", "update"],
         "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
       }]
     }

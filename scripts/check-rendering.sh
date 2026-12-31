@@ -41,11 +41,16 @@ export { mouseHomeFor } from './src/mouse';
 export { fishingChairMotion } from './src/fishingChairMotion';
 TS
   if [[ "$version" == current ]]; then
+    echo 'export const guestCanvas = () => guestStrip?.context.canvas;' >> "$work/$version/src/entranceWork.ts"
     echo "export const scratchPixels = () => { const c = keyboardLayer?.scratch.canvas; return c ? c.width * c.height : 0; };" >> "$work/$version/src/keyboard.ts"
     echo 'export const basePixels = () => keyboardLayer ? keyboardLayer.bitmap.width * keyboardLayer.bitmap.height : 0;' >> "$work/$version/src/keyboard.ts"
     cat >> "$work/$version/run.ts" <<'TS'
 export { scratchPixels, basePixels, isMainTypingKey, keyPosition } from './src/keyboard';
 export { releaseInteractionLayers } from './src/bearScene';
+export { drawPairWorkFrame } from './src/teamShow';
+export { drawTeamScene } from './src/teamScene';
+export { showEndMs } from './src/teamMotion';
+export { guestCanvas, releaseGuestStrip } from './src/entranceWork';
 export { drawEntrance } from './src/entrance';
 export { switchHoldUntil } from './src/characterSwitch';
 export { exitHoldUntil } from './src/exit';

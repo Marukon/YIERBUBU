@@ -47,6 +47,10 @@ fn player_id(id: &str) -> Option<&'static str> {
         "spotify" | "spotifyab.spotifymusic_zpdnekdrzrea0" => Some("spotify"),
         "applemusic" | "appleinc.applemusic_nzyj5cx40ttqa" => Some("applemusic"),
         "itunes" => Some("itunes"),
+        // Soda Music currently reports the localized desktop AUMID "汽水音乐".
+        // Keep the executable and common ASCII variants for builds that expose
+        // the process name instead of the localized AUMID.
+        "汽水音乐" | "sodamusic" | "sodamusic.exe" | "soda.music" => Some("sodamusic"),
         _ => None,
     }
 }
@@ -267,6 +271,8 @@ mod tests {
         ] {
             assert!(player_id(id).is_none(), "{id}");
         }
+        assert_eq!(player_id("汽水音乐"), Some("sodamusic"));
+        assert_eq!(player_id(r"D:\Soda Music\SodaMusic.exe"), Some("sodamusic"));
     }
 
     #[test]
